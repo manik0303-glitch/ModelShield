@@ -52,11 +52,17 @@ htmlcov/
 *.pt
 *.pth
 *.ckpt
+ci_out/
 data/
 datasets/
 models/
 results/*
 !results/.gitkeep
+!data/
+data/*
+!data/test_ram_benchmark/
+data/test_ram_benchmark/*
+!data/test_ram_benchmark/*.png
 
 # OS-generated files
 .DS_Store

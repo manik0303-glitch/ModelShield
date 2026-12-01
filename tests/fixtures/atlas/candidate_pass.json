@@ -1,0 +1,38 @@
+{
+  "metadata": {
+    "model_name": "fixture candidate",
+    "dataset_name": "RAM++ fixture",
+    "num_samples": 1,
+    "epsilon": 0.0156862745,
+    "alpha": 0.0039215686,
+    "pgd_steps": 10,
+    "random_start": false,
+    "task_type": "ram_tagging",
+    "evaluation_protocol": "ram_adversarial_384_v1",
+    "extra": {
+      "model_output_mode": "unmodified_model_output",
+      "perturbation_method": "fgsm_pgd_tag_suppression",
+      "perturbation_seed_rule": "deterministic_start_at_clean_image",
+      "perturbation_evaluated": true,
+      "dataset_sha256": "fixture"
+    }
+  },
+  "metrics": {
+    "tag_retention_rate": 90.0,
+    "mean_jaccard_similarity": 80.0,
+    "tags_lost_per_image": 1.0,
+    "new_tags_per_image": 0.0
+  },
+  "trust_flag": {
+    "status": "PASS",
+    "passed": 1,
+    "failed": 0,
+    "total": 1
+  },
+  "gradient_masking": {
+    "status": "NO_STRONG_SIGNAL"
+  },
+  "semantic_consistency": {
+    "semantic_consistency": 80.0
+  }
+}

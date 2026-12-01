@@ -31,6 +31,56 @@ def test_dashboard_exposes_ram_and_cifar_workspaces():
     assert "Defense Verification Lab" in workspaces
 
 
+@pytest.mark.parametrize(
+    ("attack_type", "changed"),
+    [("FGSM", True), ("PGD", False)],
+)
+def test_image_attack_displays_atlas_mapping_after_execution(
+    attack_type, changed, tmp_path, monkeypatch
+):
+    import streamlit as st
+    from PIL import Image
+    from evaluation.atlas_mapping import get_mapping
+
+    image_path = tmp_path / "image.png"
+    Image.new("RGB", (4, 4)).save(image_path)
+    model = torch.nn.Identity()
+    monkeypatch.setattr("streamlit.file_uploader", lambda *args, **kwargs: str(image_path))
+    monkeypatch.setattr(
+        "model.load_model.load_ram_plus_model",
+        lambda: (model, torch.device("cpu"), ["cat", "dog"], 0.5,
+                 lambda image: torch.zeros(3, 4, 4)),
+    )
+    predictions = iter([
+        (torch.zeros(1, 2), torch.tensor([[1, 0]])),
+        (torch.zeros(1, 2), torch.tensor([[0, 1] if changed else [1, 0]])),
+    ])
+    monkeypatch.setattr(
+        "evaluation.prediction_utils.predict_multilabel",
+        lambda *args, **kwargs: next(predictions),
+    )
+    monkeypatch.setattr("attacks.fgsm.fgsm_attack", lambda model, images, labels, **kwargs: images)
+    monkeypatch.setattr("attacks.pgd.pgd_attack", lambda model, images, labels, **kwargs: images)
+    st.cache_resource.clear()
+
+    app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+    app.sidebar.radio[0].set_value("Create an Adversarial Image").run(timeout=60)
+    app.selectbox(key="attack_method").set_value(attack_type).run(timeout=60)
+    assert not any(item.value == "MITRE ATLAS Mapping" for item in app.subheader)
+    next(button for button in app.button if button.label == "Generate Adversarial Image").click().run(timeout=60)
+
+    assert not app.exception
+    assert not app.error
+    assert any(item.value == "MITRE ATLAS Mapping" for item in app.subheader)
+    mapping = get_mapping(f"{attack_type.lower()}_tag_suppression")
+    text = "\n".join(item.value for item in app.markdown)
+    assert mapping.technique_id in text and mapping.technique_name in text
+    assert get_mapping("evasion_goal").technique_id in text
+    assert ("predicted tags changed" if changed else "no predicted tag changes observed") in text
+    assert any("not a CI gate verdict" in item.value for item in app.caption)
+    st.cache_resource.clear()
+
+
 def test_regression_workspace_defaults_to_ram_and_discloses_noise():
     app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
     app.sidebar.radio[0].set_value("Model Security Regression Gate").run(timeout=60)

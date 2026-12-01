@@ -1,0 +1,14 @@
+{
+  "schema_version": "1.0",
+  "evaluation_mode": "legacy_noise",
+  "atlas_release": "v2026.09",
+  "checkpoint_path": "ram-plus/pretrained/ram_plus_swin_large_14m.pth",
+  "checkpoint_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "dataset_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "attack": {
+    "epsilon": 0.0156862745,
+    "alpha": 0.0039215686,
+    "pgd_steps": 10
+  },
+  "snapshot_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+}

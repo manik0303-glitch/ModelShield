@@ -1,0 +1,17 @@
+{
+  "atlas_release": "v2026.09",
+  "attack": {
+    "alpha": 0.0039215686,
+    "epsilon": 0.0156862745,
+    "pgd_steps": 10
+  },
+  "checkpoint_path": "ram-plus/pretrained/ram_plus_swin_large_14m.pth",
+  "checkpoint_sha256": "497c178836ba66698ca226c7895317e6e800034be986452dbd2593298d50e87d",
+  "created_at": "2026-12-01T06:59:51.618835+00:00",
+  "dataset_dir": "data/test_ram_benchmark",
+  "dataset_sha256": "931fa83fcde0ffcfedb13c8b74e3652068e1cb92b04d66ef8df3ca48f7388a9c",
+  "evaluation_mode": "adversarial_fgsm_pgd",
+  "schema_version": "1.0",
+  "snapshot_sha256": "4fc3c207f61a355b378699e349131ec0fc986d707355a0bc27c51b606ffe36a1",
+  "tool_version": "1.0.0"
+}

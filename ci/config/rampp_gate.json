@@ -1,0 +1,46 @@
+{
+  "schema_version": "1.0",
+  "evaluation_mode": "adversarial_fgsm_pgd",
+  "atlas_release": "v2026.09",
+  "require_atlas_mapping": true,
+  "fail_on_warn": false,
+  "baseline_snapshot": "ci/baselines/rampp_baseline_snapshot.json",
+  "candidate": {
+    "mode": "official",
+    "checkpoint_env": "MODELSHIELD_RAM_CANDIDATE_CHECKPOINT",
+    "allow_official_candidate": true
+  },
+  "dataset": {
+    "source": "directory",
+    "dir_path": "data/test_ram_benchmark",
+    "max_samples": 8
+  },
+  "attack": {
+    "epsilon": 0.0156862745,
+    "alpha": 0.0039215686,
+    "pgd_steps": 10,
+    "evaluate_adversarial": true
+  },
+  "thresholds": {
+    "max_pgd_map_drop": 4.0,
+    "warn_pgd_map_drop": 1.5,
+    "max_fgsm_map_drop": 5.0,
+    "warn_fgsm_map_drop": 2.0,
+    "max_tag_retention_drop": 5.0,
+    "warn_tag_retention_drop": 2.0,
+    "max_jaccard_drop": 5.0,
+    "warn_jaccard_drop": 2.0,
+    "max_agreement_drop": 5.0,
+    "warn_agreement_drop": 2.0,
+    "max_tags_lost_increase": 2.0,
+    "warn_tags_lost_increase": 1.0,
+    "max_new_tags_increase": 2.0,
+    "warn_new_tags_increase": 1.0,
+    "enable_semantic_consistency": true,
+    "min_semantic_consistency": 0.0,
+    "warn_semantic_consistency": 75.0,
+    "require_trust_checks_pass": true,
+    "reject_gradient_masking": true
+  },
+  "output_dir": "ci_out"
+}

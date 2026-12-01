@@ -1,0 +1,72 @@
+name: RAM++ Security Gate
+
+on:
+  pull_request:
+    paths:
+      - "model/**"
+      - "attacks/**"
+      - "defenses/**"
+      - "orchestrator/**"
+      - "evaluation/**"
+      - "ci/**"
+      - "data/test_ram_benchmark/**"
+      - "tests/**"
+      - "requirements-dev.txt"
+      - ".gitattributes"
+      - ".github/workflows/rampp-security-gate.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install -r requirements-dev.txt
+      - run: >-
+          pytest tests/test_atlas_mapping.py tests/test_atlas_reporting.py
+          tests/test_ci_gate.py tests/test_ram_adversarial_eval.py
+          tests/test_ci_workflow_contract.py -q
+      - run: python -m evaluation.ci_gate --config ci/config/rampp_gate.json --dry-run
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rampp-gate-dry-run
+          path: ci_out/
+          if-no-files-found: warn
+
+  security-gate:
+    needs: contract
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, modelshield-ram]
+    env:
+      MODELSHIELD_RAM_PLUS_ROOT: ${{ vars.MODELSHIELD_RAM_PLUS_ROOT }}
+      MODELSHIELD_RAM_CANDIDATE_CHECKPOINT: ${{ vars.MODELSHIELD_RAM_CANDIDATE_CHECKPOINT }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Validate runner configuration
+        run: |
+          test -n "$MODELSHIELD_RAM_PLUS_ROOT" && test -d "$MODELSHIELD_RAM_PLUS_ROOT/upstream" || { echo "Configure MODELSHIELD_RAM_PLUS_ROOT with a prepared RAM++ installation" >&2; exit 1; }
+          test -n "$MODELSHIELD_RAM_CANDIDATE_CHECKPOINT" && test -f "$MODELSHIELD_RAM_CANDIDATE_CHECKPOINT" || { echo "Configure MODELSHIELD_RAM_CANDIDATE_CHECKPOINT with a valid checkpoint" >&2; exit 1; }
+      - run: python -m pip install -r requirements.txt
+      - run: python -m evaluation.ci_gate --config ci/config/rampp_gate.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rampp-gate-evidence
+          path: ci_out/
+          if-no-files-found: warn
+      - name: Add gate report to job summary
+        if: always()
+        run: |
+          if [ -f ci_out/rampp_gate_evidence.md ]; then
+            cat ci_out/rampp_gate_evidence.md >> "$GITHUB_STEP_SUMMARY"
+          fi

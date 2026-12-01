@@ -34,6 +34,7 @@ from model.dataset import TaggedImageDataset
 from attacks.ensemble import evaluate_attack_ensemble
 from attacks.fgsm import fgsm_attack
 from attacks.pgd import pgd_attack
+from evaluation.atlas_mapping import ATLAS_RELEASE, get_mapping
 from evaluation.trust_checks import (
     check_perturbation_budget,
     check_pixel_range,
@@ -1879,6 +1880,20 @@ elif page == "Create an Adversarial Image":
                 if not dropped_tags and not added_tags:
                     st.info("Tag set remained unchanged under this perturbation budget.")
 
+                attack_mapping = get_mapping(f"{attack_type.lower()}_tag_suppression")
+                evasion_mapping = get_mapping("evasion_goal")
+                st.subheader("MITRE ATLAS Mapping")
+                st.markdown(
+                    f"- **{attack_mapping.technique_id} — {attack_mapping.technique_name}**: "
+                    f"simulated white-box {attack_type} attack.\n"
+                    f"- **{evasion_mapping.technique_id} — {evasion_mapping.technique_name}**: "
+                    "evasion goal; "
+                    f"{'predicted tags changed' if dropped_tags or added_tags else 'no predicted tag changes observed'}."
+                )
+                st.caption(
+                    f"ATLAS registry {ATLAS_RELEASE}. This describes this single-image attack, "
+                    "not a CI gate verdict or a security certification."
+                )
         except Exception as exc:
             st.error(f"Adversarial generation failed: {exc}")
 

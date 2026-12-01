@@ -265,3 +265,10 @@ ModelShield/
     ├── __init__.py                # Tests package
     └── test_orchestrator.py       # Full unit test suite (12 tests)
 ```
+
+## ATLAS-Mapped RAM++ CI Gate
+
+The RAM++ gate reports MITRE ATLAS mappings for adversarial evaluations, and
+the image attack workspace shows mappings after an attack. The checked-in gate
+baseline uses a synthetic smoke-test fixture; see
+[docs/ATLAS_CI_Gate.md](docs/ATLAS_CI_Gate.md) for limitations and setup.

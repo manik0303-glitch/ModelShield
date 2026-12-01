@@ -1,0 +1,576 @@
+{
+  "gradient_masking": {
+    "status": "NOT_RUN",
+    "summary": "Not part of this CI gate."
+  },
+  "metadata": {
+    "alpha": 0.0039215686,
+    "architecture": "ram_plus_swin_large",
+    "dataset_name": "RAM++ CI Benchmark",
+    "epsilon": 0.0156862745,
+    "evaluation_protocol": "ram_adversarial_384_v1",
+    "extra": {
+      "adversarial_evaluated": true,
+      "checkpoint_name": "ram_plus_swin_large_14m.pth",
+      "checkpoint_sha256": "497c178836ba66698ca226c7895317e6e800034be986452dbd2593298d50e87d",
+      "dataset_sha256": "931fa83fcde0ffcfedb13c8b74e3652068e1cb92b04d66ef8df3ca48f7388a9c",
+      "fgsm_metrics": {
+        "agreement": 100.0,
+        "jaccard": 66.67,
+        "new_tags": 2.0,
+        "retention": 85.71000000000001,
+        "semantic": 66.67,
+        "tags_lost": 1.0
+      },
+      "model_output_mode": "unmodified_model_output",
+      "num_tags": 4585,
+      "perturbation_evaluated": true,
+      "perturbation_is_adversarial": true,
+      "perturbation_method": "fgsm_pgd_tag_suppression",
+      "perturbation_seed_rule": "deterministic_start_at_clean_image",
+      "pgd_metrics": {
+        "agreement": 0.0,
+        "jaccard": 8.33,
+        "new_tags": 5.0,
+        "retention": 14.289999999999996,
+        "semantic": 8.33,
+        "tags_lost": 6.0
+      }
+    },
+    "model_name": "Frozen_RAM++_Baseline",
+    "num_samples": 8,
+    "num_tags": null,
+    "pgd_steps": 10,
+    "random_start": false,
+    "tag_vocabulary_name": null,
+    "task_type": "ram_tagging",
+    "timestamp": "2026-12-01T06:59:48.977135+00:00"
+  },
+  "metrics": {
+    "avg_tags_detected": 7.0,
+    "mean_jaccard_similarity": 8.33,
+    "mean_latency_ms": 584.5655375005663,
+    "mean_tag_retention_rate": 14.289999999999996,
+    "new_tags_per_image": 5.0,
+    "semantic_consistency": 8.33,
+    "tag_agreement_rate": 0.0,
+    "tag_retention_rate": 14.289999999999996,
+    "tags_lost_per_image": 6.0
+  },
+  "raw_checks": {
+    "fgsm_budget_0": {
+      "epsilon": 0.015686,
+      "max_perturbation": 0.015686,
+      "message": "Max Linf perturbation: 0.015686 (budget: 0.015686)",
+      "passed": true
+    },
+    "fgsm_budget_1": {
+      "epsilon": 0.015686,
+      "max_perturbation": 0.015686,
+      "message": "Max Linf perturbation: 0.015686 (budget: 0.015686)",
+      "passed": true
+    },
+    "fgsm_budget_2": {
+      "epsilon": 0.015686,
+      "max_perturbation": 0.015686,
+      "message": "Max Linf perturbation: 0.015686 (budget: 0.015686)",
+      "passed": true
+    },
+    "fgsm_budget_3": {
+      "epsilon": 0.015686,
+      "max_perturbation": 0.015686,
+      "message": "Max Linf perturbation: 0.015686 (budget: 0.015686)",
+      "passed": true
+    },
+    "fgsm_budget_4": {
+      "epsilon": 0.015686,
+      "max_perturbation": 0.015686,
+      "message": "Max Linf perturbation: 0.015686 (budget: 0.015686)",
+      "passed": true
+    },
+    "fgsm_budget_5": {
+      "epsilon": 0.015686,
+      "max_perturbation": 0.015686,
+      "message": "Max Linf perturbation: 0.015686 (budget: 0.015686)",
+      "passed": true
+    },
+    "fgsm_budget_6": {
+      "epsilon": 0.015686,
+      "max_perturbation": 0.015686,
+      "message": "Max Linf perturbation: 0.015686 (budget: 0.015686)",
+      "passed": true
+    },
+    "fgsm_budget_7": {
+      "epsilon": 0.015686,
+      "max_perturbation": 0.015686,
+      "message": "Max Linf perturbation: 0.015686 (budget: 0.015686)",
+      "passed": true
+    },
+    "fgsm_pixel_range_0": {
+      "max": 0.8,
+      "message": "Pixel range: [0.3765, 0.8000]",
+      "min": 0.376471,
+      "passed": true
+    },
+    "fgsm_pixel_range_1": {
+      "max": 0.8,
+      "message": "Pixel range: [0.3765, 0.8000]",
+      "min": 0.376471,
+      "passed": true
+    },
+    "fgsm_pixel_range_2": {
+      "max": 0.8,
+      "message": "Pixel range: [0.3765, 0.8000]",
+      "min": 0.376471,
+      "passed": true
+    },
+    "fgsm_pixel_range_3": {
+      "max": 0.8,
+      "message": "Pixel range: [0.3765, 0.8000]",
+      "min": 0.376471,
+      "passed": true
+    },
+    "fgsm_pixel_range_4": {
+      "max": 0.8,
+      "message": "Pixel range: [0.3765, 0.8000]",
+      "min": 0.376471,
+      "passed": true
+    },
+    "fgsm_pixel_range_5": {
+      "max": 0.8,
+      "message": "Pixel range: [0.3765, 0.8000]",
+      "min": 0.376471,
+      "passed": true
+    },
+    "fgsm_pixel_range_6": {
+      "max": 0.8,
+      "message": "Pixel range: [0.3765, 0.8000]",
+      "min": 0.376471,
+      "passed": true
+    },
+    "fgsm_pixel_range_7": {
+      "max": 0.8,
+      "message": "Pixel range: [0.3765, 0.8000]",
+      "min": 0.376471,
+      "passed": true
+    },
+    "fgsm_scores_finite_0": {
+      "finite": true,
+      "in_range_0_1": true,
+      "message": "Scores are finite and in [0, 1].",
+      "passed": true
+    },
+    "fgsm_scores_finite_1": {
+      "finite": true,
+      "in_range_0_1": true,
+      "message": "Scores are finite and in [0, 1].",
+      "passed": true
+    },
+    "fgsm_scores_finite_2": {
+      "finite": true,
+      "in_range_0_1": true,
+      "message": "Scores are finite and in [0, 1].",
+      "passed": true
+    },
+    "fgsm_scores_finite_3": {
+      "finite": true,
+      "in_range_0_1": true,
+      "message": "Scores are finite and in [0, 1].",
+      "passed": true
+    },
+    "fgsm_scores_finite_4": {
+      "finite": true,
+      "in_range_0_1": true,
+      "message": "Scores are finite and in [0, 1].",
+      "passed": true
+    },
+    "fgsm_scores_finite_5": {
+      "finite": true,
+      "in_range_0_1": true,
+      "message": "Scores are finite and in [0, 1].",
+      "passed": true
+    },
+    "fgsm_scores_finite_6": {
+      "finite": true,
+      "in_range_0_1": true,
+      "message": "Scores are finite and in [0, 1].",
+      "passed": true
+    },
+    "fgsm_scores_finite_7": {
+      "finite": true,
+      "in_range_0_1": true,
+      "message": "Scores are finite and in [0, 1].",
+      "passed": true
+    },
+    "pgd_budget_0": {
+      "epsilon": 0.015686,
+      "max_perturbation": 0.015686,
+      "message": "Max Linf perturbation: 0.015686 (budget: 0.015686)",
+      "passed": true
+    },
+    "pgd_budget_1": {
+      "epsilon": 0.015686,
+      "max_perturbation": 0.015686,
+      "message": "Max Linf perturbation: 0.015686 (budget: 0.015686)",
+      "passed": true
+    },
+    "pgd_budget_2": {
+      "epsilon": 0.015686,
+      "max_perturbation": 0.015686,
+      "message": "Max Linf perturbation: 0.015686 (budget: 0.015686)",
+      "passed": true
+    },
+    "pgd_budget_3": {
+      "epsilon": 0.015686,
+      "max_perturbation": 0.015686,
+      "message": "Max Linf perturbation: 0.015686 (budget: 0.015686)",
+      "passed": true
+    },
+    "pgd_budget_4": {
+      "epsilon": 0.015686,
+      "max_perturbation": 0.015686,
+      "message": "Max Linf perturbation: 0.015686 (budget: 0.015686)",
+      "passed": true
+    },
+    "pgd_budget_5": {
+      "epsilon": 0.015686,
+      "max_perturbation": 0.015686,
+      "message": "Max Linf perturbation: 0.015686 (budget: 0.015686)",
+      "passed": true
+    },
+    "pgd_budget_6": {
+      "epsilon": 0.015686,
+      "max_perturbation": 0.015686,
+      "message": "Max Linf perturbation: 0.015686 (budget: 0.015686)",
+      "passed": true
+    },
+    "pgd_budget_7": {
+      "epsilon": 0.015686,
+      "max_perturbation": 0.015686,
+      "message": "Max Linf perturbation: 0.015686 (budget: 0.015686)",
+      "passed": true
+    },
+    "pgd_pixel_range_0": {
+      "max": 0.8,
+      "message": "Pixel range: [0.3765, 0.8000]",
+      "min": 0.376471,
+      "passed": true
+    },
+    "pgd_pixel_range_1": {
+      "max": 0.8,
+      "message": "Pixel range: [0.3765, 0.8000]",
+      "min": 0.376471,
+      "passed": true
+    },
+    "pgd_pixel_range_2": {
+      "max": 0.8,
+      "message": "Pixel range: [0.3765, 0.8000]",
+      "min": 0.376471,
+      "passed": true
+    },
+    "pgd_pixel_range_3": {
+      "max": 0.8,
+      "message": "Pixel range: [0.3765, 0.8000]",
+      "min": 0.376471,
+      "passed": true
+    },
+    "pgd_pixel_range_4": {
+      "max": 0.8,
+      "message": "Pixel range: [0.3765, 0.8000]",
+      "min": 0.376471,
+      "passed": true
+    },
+    "pgd_pixel_range_5": {
+      "max": 0.8,
+      "message": "Pixel range: [0.3765, 0.8000]",
+      "min": 0.376471,
+      "passed": true
+    },
+    "pgd_pixel_range_6": {
+      "max": 0.8,
+      "message": "Pixel range: [0.3765, 0.8000]",
+      "min": 0.376471,
+      "passed": true
+    },
+    "pgd_pixel_range_7": {
+      "max": 0.8,
+      "message": "Pixel range: [0.3765, 0.8000]",
+      "min": 0.376471,
+      "passed": true
+    },
+    "pgd_scores_finite_0": {
+      "finite": true,
+      "in_range_0_1": true,
+      "message": "Scores are finite and in [0, 1].",
+      "passed": true
+    },
+    "pgd_scores_finite_1": {
+      "finite": true,
+      "in_range_0_1": true,
+      "message": "Scores are finite and in [0, 1].",
+      "passed": true
+    },
+    "pgd_scores_finite_2": {
+      "finite": true,
+      "in_range_0_1": true,
+      "message": "Scores are finite and in [0, 1].",
+      "passed": true
+    },
+    "pgd_scores_finite_3": {
+      "finite": true,
+      "in_range_0_1": true,
+      "message": "Scores are finite and in [0, 1].",
+      "passed": true
+    },
+    "pgd_scores_finite_4": {
+      "finite": true,
+      "in_range_0_1": true,
+      "message": "Scores are finite and in [0, 1].",
+      "passed": true
+    },
+    "pgd_scores_finite_5": {
+      "finite": true,
+      "in_range_0_1": true,
+      "message": "Scores are finite and in [0, 1].",
+      "passed": true
+    },
+    "pgd_scores_finite_6": {
+      "finite": true,
+      "in_range_0_1": true,
+      "message": "Scores are finite and in [0, 1].",
+      "passed": true
+    },
+    "pgd_scores_finite_7": {
+      "finite": true,
+      "in_range_0_1": true,
+      "message": "Scores are finite and in [0, 1].",
+      "passed": true
+    }
+  },
+  "semantic_consistency": {
+    "adversarial_tags": [
+      "alphabet",
+      "apple",
+      "fruit",
+      "green",
+      "illustration",
+      "letter",
+      "alphabet",
+      "apple",
+      "fruit",
+      "green",
+      "illustration",
+      "letter",
+      "alphabet",
+      "apple",
+      "fruit",
+      "green",
+      "illustration",
+      "letter",
+      "alphabet",
+      "apple",
+      "fruit",
+      "green",
+      "illustration",
+      "letter",
+      "alphabet",
+      "apple",
+      "fruit",
+      "green",
+      "illustration",
+      "letter",
+      "alphabet",
+      "apple",
+      "fruit",
+      "green",
+      "illustration",
+      "letter",
+      "alphabet",
+      "apple",
+      "fruit",
+      "green",
+      "illustration",
+      "letter",
+      "alphabet",
+      "apple",
+      "fruit",
+      "green",
+      "illustration",
+      "letter"
+    ],
+    "adversarial_tags_count": 48,
+    "clean_tags": [
+      "circle",
+      "color",
+      "flag",
+      "green",
+      "rectangle",
+      "red",
+      "square",
+      "circle",
+      "color",
+      "flag",
+      "green",
+      "rectangle",
+      "red",
+      "square",
+      "circle",
+      "color",
+      "flag",
+      "green",
+      "rectangle",
+      "red",
+      "square",
+      "circle",
+      "color",
+      "flag",
+      "green",
+      "rectangle",
+      "red",
+      "square",
+      "circle",
+      "color",
+      "flag",
+      "green",
+      "rectangle",
+      "red",
+      "square",
+      "circle",
+      "color",
+      "flag",
+      "green",
+      "rectangle",
+      "red",
+      "square",
+      "circle",
+      "color",
+      "flag",
+      "green",
+      "rectangle",
+      "red",
+      "square",
+      "circle",
+      "color",
+      "flag",
+      "green",
+      "rectangle",
+      "red",
+      "square"
+    ],
+    "clean_tags_count": 56,
+    "lost_tags": [
+      "circle",
+      "color",
+      "flag",
+      "rectangle",
+      "red",
+      "square",
+      "circle",
+      "color",
+      "flag",
+      "rectangle",
+      "red",
+      "square",
+      "circle",
+      "color",
+      "flag",
+      "rectangle",
+      "red",
+      "square",
+      "circle",
+      "color",
+      "flag",
+      "rectangle",
+      "red",
+      "square",
+      "circle",
+      "color",
+      "flag",
+      "rectangle",
+      "red",
+      "square",
+      "circle",
+      "color",
+      "flag",
+      "rectangle",
+      "red",
+      "square",
+      "circle",
+      "color",
+      "flag",
+      "rectangle",
+      "red",
+      "square",
+      "circle",
+      "color",
+      "flag",
+      "rectangle",
+      "red",
+      "square"
+    ],
+    "new_tags": [
+      "alphabet",
+      "apple",
+      "fruit",
+      "illustration",
+      "letter",
+      "alphabet",
+      "apple",
+      "fruit",
+      "illustration",
+      "letter",
+      "alphabet",
+      "apple",
+      "fruit",
+      "illustration",
+      "letter",
+      "alphabet",
+      "apple",
+      "fruit",
+      "illustration",
+      "letter",
+      "alphabet",
+      "apple",
+      "fruit",
+      "illustration",
+      "letter",
+      "alphabet",
+      "apple",
+      "fruit",
+      "illustration",
+      "letter",
+      "alphabet",
+      "apple",
+      "fruit",
+      "illustration",
+      "letter",
+      "alphabet",
+      "apple",
+      "fruit",
+      "illustration",
+      "letter"
+    ],
+    "new_tags_count": 40,
+    "overlap_ratio": 0.0833,
+    "overlap_tags": [
+      "green",
+      "green",
+      "green",
+      "green",
+      "green",
+      "green",
+      "green",
+      "green"
+    ],
+    "semantic_consistency": 8.33,
+    "tag_retention_rate": 14.289999999999996,
+    "tags_lost_count": 48
+  },
+  "trust_flag": {
+    "failed": 0,
+    "passed": 48,
+    "status": "PASS",
+    "summary": "All configured evaluation checks passed.",
+    "total": 48
+  }
+}
