@@ -31,62 +31,90 @@ from evaluation.regression_gate import (
 
 
 # ── Cyber-Lab Theme Palette ─────────────────────────────────────────────────
-_BG_CARD = "#0f172a"
-_BG_SUB = "#1e293b"
-_BORDER = "#334155"
-_TEXT_PRIMARY = "#f8fafc"
-_TEXT_MUTED = "#94a3b8"
-_ACCENT_CYAN = "#38bdf8"
-_PASS_GREEN = "#22c55e"
-_WARN_AMBER = "#f59e0b"
-_FAIL_RED = "#ef4444"
+_BG_CARD = "#0e1419"
+_BG_SUB = "#121a21"
+_BORDER = "#222e37"
+_TEXT_PRIMARY = "#e7eef3"
+_TEXT_MUTED = "#8394a1"
+_ACCENT_CYAN = "#5cc8d7"
+_PASS_GREEN = "#46c46f"
+_WARN_AMBER = "#e8a33d"
+_FAIL_RED = "#ff5c5c"
+
+
+def _altair_theme(chart: alt.Chart) -> alt.Chart:
+    """Apply the shared Mission Control chart chrome."""
+    return chart.configure(
+        background="transparent",
+        font="IBM Plex Sans",
+        view=alt.ViewConfig(strokeWidth=0),
+        axis=alt.AxisConfig(
+            labelColor=_TEXT_MUTED,
+            titleColor=_TEXT_MUTED,
+            gridColor="rgba(49,64,75,0.35)",
+            domainColor="rgba(49,64,75,0.65)",
+            tickColor="rgba(49,64,75,0.65)",
+            labelFontSize=10,
+            titleFontSize=10,
+        ),
+        legend=alt.LegendConfig(
+            labelColor=_TEXT_MUTED,
+            titleColor=_TEXT_MUTED,
+            labelFontSize=10,
+            titleFontSize=10,
+        ),
+    )
 
 
 def inject_cyber_lab_css() -> None:
-    """Injects scoped CSS for the dark cybersecurity investigation lab panels."""
+    """Injects scoped CSS for the Mission Control investigation panels."""
+    mono = "'IBM Plex Mono','Cascadia Code',Consolas,monospace"
     st.markdown(
         f"""
         <style>
-        .ms-id-card {{
-            background: linear-gradient(145deg, {_BG_CARD}, #131c31);
+        .ms-id-card, .ms-pipeline, .ms-verdict-hero, .ms-thumb-meta {{
+            background: {_BG_CARD};
             border: 1px solid {_BORDER};
-            border-radius: 10px;
-            padding: 14px 16px;
-            margin-bottom: 10px;
+            border-radius: 2px;
             color: {_TEXT_PRIMARY};
         }}
-        .ms-id-card.baseline {{ border-left: 4px solid {_ACCENT_CYAN}; }}
-        .ms-id-card.candidate {{ border-left: 4px solid #a855f7; }}
+        .ms-id-card {{ padding: 12px 14px; margin-bottom: 10px; }}
+        .ms-id-card.baseline {{ border-left: 3px solid {_ACCENT_CYAN}; }}
+        .ms-id-card.candidate {{ border-left: 3px solid {_WARN_AMBER}; }}
         .ms-badge {{
             display: inline-block;
-            font-size: 0.72rem;
-            font-weight: 700;
-            letter-spacing: 0.06em;
+            font-family: {mono};
+            font-size: 7.5px;
+            font-weight: 600;
+            letter-spacing: 0.08em;
             text-transform: uppercase;
-            padding: 2px 8px;
-            border-radius: 999px;
+            padding: 1px 6px;
+            border-radius: 2px;
             margin-bottom: 6px;
         }}
-        .ms-badge-base {{ background: rgba(56, 189, 248, 0.16); color: {_ACCENT_CYAN}; border: 1px solid rgba(56, 189, 248, 0.4); }}
-        .ms-badge-cand {{ background: rgba(168, 85, 247, 0.16); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.4); }}
+        .ms-badge-base {{ background: rgba(92,200,215,0.10); color: {_ACCENT_CYAN}; border: 1px solid rgba(92,200,215,0.35); }}
+        .ms-badge-cand {{ background: rgba(232,163,61,0.10); color: {_WARN_AMBER}; border: 1px solid rgba(232,163,61,0.35); }}
         .ms-id-grid {{
             display: grid;
             grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 6px 14px;
+            gap: 5px 14px;
             margin-top: 8px;
-            font-size: 0.84rem;
+            font-size: 10.5px;
         }}
-        .ms-id-label {{ color: {_TEXT_MUTED}; font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.04em; }}
-        .ms-id-val {{ color: {_TEXT_PRIMARY}; font-weight: 600; word-break: break-word; }}
+        .ms-id-label {{
+            color: {_TEXT_MUTED}; font-family: {mono}; font-size: 7.5px;
+            text-transform: uppercase; letter-spacing: 0.08em;
+        }}
+        .ms-id-val {{
+            color: {_TEXT_PRIMARY}; font-family: {mono}; font-size: 9.5px;
+            font-weight: 500; word-break: break-word;
+        }}
         .ms-pipeline {{
             display: flex;
             align-items: center;
             justify-content: space-between;
             gap: 6px;
-            background: {_BG_CARD};
-            border: 1px solid {_BORDER};
-            border-radius: 10px;
-            padding: 12px 14px;
+            padding: 10px 12px;
             margin: 10px 0 14px 0;
             overflow-x: auto;
         }}
@@ -95,62 +123,55 @@ def inject_cyber_lab_css() -> None:
             min-width: 118px;
             background: {_BG_SUB};
             border: 1px solid {_BORDER};
-            border-radius: 8px;
-            padding: 8px 10px;
+            border-radius: 2px;
+            padding: 7px 9px;
             text-align: center;
-            font-size: 0.78rem;
+            font-family: {mono};
+            font-size: 8.5px;
             color: {_TEXT_MUTED};
         }}
-        .ms-step.done {{ border-color: rgba(34, 197, 94, 0.55); color: {_TEXT_PRIMARY}; background: rgba(34, 197, 94, 0.08); }}
-        .ms-step.active {{ border-color: {_ACCENT_CYAN}; color: {_TEXT_PRIMARY}; background: rgba(56, 189, 248, 0.12); }}
-        .ms-step.warn {{ border-color: {_WARN_AMBER}; color: {_TEXT_PRIMARY}; background: rgba(245, 158, 11, 0.12); }}
-        .ms-step.fail {{ border-color: {_FAIL_RED}; color: {_TEXT_PRIMARY}; background: rgba(239, 68, 68, 0.12); }}
-        .ms-arrow {{ color: {_TEXT_MUTED}; font-weight: 700; font-size: 1rem; }}
-        .ms-verdict-hero {{
-            border-radius: 12px;
-            padding: 16px 20px;
-            margin: 10px 0 14px 0;
-            border: 1px solid {_BORDER};
-            background: {_BG_CARD};
-            color: {_TEXT_PRIMARY};
-        }}
-        .ms-verdict-hero.PASS {{ border-left: 6px solid {_PASS_GREEN}; background: linear-gradient(90deg, rgba(34,197,94,0.12), {_BG_CARD} 45%); }}
-        .ms-verdict-hero.WARN {{ border-left: 6px solid {_WARN_AMBER}; background: linear-gradient(90deg, rgba(245,158,11,0.14), {_BG_CARD} 45%); }}
-        .ms-verdict-hero.FAIL {{ border-left: 6px solid {_FAIL_RED}; background: linear-gradient(90deg, rgba(239,68,68,0.15), {_BG_CARD} 45%); }}
+        .ms-step.done {{ border-color: rgba(70,196,111,0.50); color: {_PASS_GREEN}; background: rgba(70,196,111,0.08); }}
+        .ms-step.active {{ border-color: {_ACCENT_CYAN}; color: {_ACCENT_CYAN}; background: rgba(92,200,215,0.08); }}
+        .ms-step.warn {{ border-color: {_WARN_AMBER}; color: {_WARN_AMBER}; background: rgba(232,163,61,0.08); }}
+        .ms-step.fail {{ border-color: {_FAIL_RED}; color: {_FAIL_RED}; background: rgba(255,92,92,0.08); }}
+        .ms-arrow {{ color: {_TEXT_MUTED}; font-family: {mono}; font-size: 10px; }}
+        .ms-verdict-hero {{ padding: 14px 18px; margin: 10px 0 14px 0; }}
+        .ms-verdict-hero.PASS {{ border-left: 3px solid {_PASS_GREEN}; background: linear-gradient(90deg, rgba(70,196,111,0.10), {_BG_CARD} 42%); }}
+        .ms-verdict-hero.WARN {{ border-left: 3px solid {_WARN_AMBER}; background: linear-gradient(90deg, rgba(232,163,61,0.10), {_BG_CARD} 42%); }}
+        .ms-verdict-hero.FAIL {{ border-left: 3px solid {_FAIL_RED}; background: linear-gradient(90deg, rgba(255,92,92,0.10), {_BG_CARD} 42%); }}
         .ms-tag-pill {{
             display: inline-block;
-            padding: 3px 9px;
-            margin: 3px 4px 3px 0;
-            border-radius: 6px;
-            font-size: 0.80rem;
+            padding: 2px 7px;
+            margin: 2px 3px 2px 0;
+            border-radius: 2px;
+            font-family: {mono};
+            font-size: 8px;
             font-weight: 500;
         }}
-        .ms-tag-shared {{ background: rgba(20, 184, 166, 0.16); color: #5eead4; border: 1px solid rgba(20, 184, 166, 0.4); }}
-        .ms-tag-lost {{ background: rgba(239, 68, 68, 0.16); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.4); }}
-        .ms-tag-new {{ background: rgba(245, 158, 11, 0.16); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.4); }}
-        .ms-tag-neutral {{ background: rgba(148, 163, 184, 0.14); color: #e2e8f0; border: 1px solid rgba(148, 163, 184, 0.35); }}
+        .ms-tag-shared {{ background: rgba(92,200,215,0.10); color: {_ACCENT_CYAN}; border: 1px solid rgba(92,200,215,0.35); }}
+        .ms-tag-lost {{ background: rgba(255,92,92,0.10); color: #ff8b8b; border: 1px solid rgba(255,92,92,0.35); }}
+        .ms-tag-new {{ background: rgba(232,163,61,0.10); color: {_WARN_AMBER}; border: 1px solid rgba(232,163,61,0.35); }}
+        .ms-tag-neutral {{ background: rgba(131,148,161,0.10); color: {_TEXT_PRIMARY}; border: 1px solid rgba(131,148,161,0.28); }}
         .ms-thumb-meta {{
-            background: {_BG_CARD};
-            border: 1px solid {_BORDER};
-            border-radius: 8px;
-            padding: 8px 10px;
+            padding: 7px 9px;
             margin-top: 4px;
             margin-bottom: 6px;
-            font-size: 0.78rem;
+            font-size: 9px;
             color: {_TEXT_PRIMARY};
         }}
         .ms-status-pill {{
             display: inline-block;
-            font-size: 0.68rem;
-            font-weight: 700;
-            padding: 1px 7px;
-            border-radius: 999px;
+            font-family: {mono};
+            font-size: 7px;
+            font-weight: 600;
+            padding: 1px 6px;
+            border-radius: 2px;
             text-transform: uppercase;
             letter-spacing: 0.04em;
         }}
-        .ms-status-OK {{ background: rgba(34, 197, 94, 0.16); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.4); }}
-        .ms-status-WARN {{ background: rgba(245, 158, 11, 0.16); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.4); }}
-        .ms-status-FAIL {{ background: rgba(239, 68, 68, 0.16); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.4); }}
+        .ms-status-OK {{ background: rgba(70,196,111,0.10); color: {_PASS_GREEN}; border: 1px solid rgba(70,196,111,0.35); }}
+        .ms-status-WARN {{ background: rgba(232,163,61,0.10); color: {_WARN_AMBER}; border: 1px solid rgba(232,163,61,0.35); }}
+        .ms-status-FAIL {{ background: rgba(255,92,92,0.10); color: #ff8b8b; border: 1px solid rgba(255,92,92,0.35); }}
         </style>
         """,
         unsafe_allow_html=True,
@@ -351,13 +372,13 @@ def render_comparative_analytics(
             df_rates = pd.DataFrame(rate_rows)
             chart_rates = (
                 alt.Chart(df_rates)
-                .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
+                .mark_bar(cornerRadius=0)
                 .encode(
                     x=alt.X("Metric:N", axis=alt.Axis(labelAngle=-20, title=None)),
                     y=alt.Y("Value (%):Q", scale=alt.Scale(domain=[0, 100])),
                     color=alt.Color(
                         "Model:N",
-                        scale=alt.Scale(domain=["Baseline", "Candidate"], range=[_ACCENT_CYAN, "#a855f7"]),
+                        scale=alt.Scale(domain=["Baseline", "Candidate"], range=[_ACCENT_CYAN, _WARN_AMBER]),
                     ),
                     xOffset="Model:N",
                     tooltip=["Metric", "Model", alt.Tooltip("Value (%):Q", format=".2f")],
@@ -365,7 +386,7 @@ def render_comparative_analytics(
                 .properties(height=280)
                 .configure_view(strokeWidth=0)
             )
-            st.altair_chart(chart_rates, use_container_width=True)
+            st.altair_chart(_altair_theme(chart_rates), use_container_width=True, theme=None)
 
     with col_r:
         if delta_rows:
@@ -373,7 +394,7 @@ def render_comparative_analytics(
             df_delta = pd.DataFrame(delta_rows)
             chart_delta = (
                 alt.Chart(df_delta)
-                .mark_bar(cornerRadius=3)
+                .mark_bar(cornerRadius=0)
                 .encode(
                     y=alt.Y("Metric:N", sort=None, title=None),
                     x=alt.X("Delta:Q", title="Delta (Candidate − Baseline)"),
@@ -389,7 +410,7 @@ def render_comparative_analytics(
                 .properties(height=280)
                 .configure_view(strokeWidth=0)
             )
-            st.altair_chart(chart_delta, use_container_width=True)
+            st.altair_chart(_altair_theme(chart_delta), use_container_width=True, theme=None)
 
     # Latency & Tag Count Comparison
     col_b1, col_b2 = st.columns(2)
@@ -403,16 +424,16 @@ def render_comparative_analytics(
         st.markdown("**Inference Latency Comparison (Lower is Better)**")
         chart_lat = (
             alt.Chart(df_lat)
-            .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4, size=50)
+            .mark_bar(cornerRadius=0, size=42)
             .encode(
                 x=alt.X("Model:N", title=None),
                 y=alt.Y("Mean Latency (ms):Q"),
-                color=alt.Color("Model:N", scale=alt.Scale(domain=["Baseline", "Candidate"], range=[_ACCENT_CYAN, "#a855f7"]), legend=None),
+                color=alt.Color("Model:N", scale=alt.Scale(domain=["Baseline", "Candidate"], range=[_ACCENT_CYAN, _WARN_AMBER]), legend=None),
                 tooltip=["Model", alt.Tooltip("Mean Latency (ms):Q", format=".2f")],
             )
             .properties(height=220)
         )
-        st.altair_chart(chart_lat, use_container_width=True)
+        st.altair_chart(_altair_theme(chart_lat), use_container_width=True, theme=None)
         if b_lat is None or c_lat is None:
             st.caption("Missing latency measurements are omitted, not treated as zero.")
 
@@ -434,22 +455,22 @@ def render_comparative_analytics(
             df_tags = pd.DataFrame(tag_rows)
             chart_tags = (
                 alt.Chart(df_tags)
-                .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
+                .mark_bar(cornerRadius=0)
                 .encode(
                     x=alt.X("Metric:N", title=None),
                     y=alt.Y("Tags:Q"),
-                    color=alt.Color("Model:N", scale=alt.Scale(domain=["Baseline", "Candidate"], range=[_ACCENT_CYAN, "#a855f7"])),
+                    color=alt.Color("Model:N", scale=alt.Scale(domain=["Baseline", "Candidate"], range=[_ACCENT_CYAN, _WARN_AMBER])),
                     xOffset="Model:N",
                     tooltip=["Metric", "Model", alt.Tooltip("Tags:Q", format=".2f")],
                 )
                 .properties(height=220)
             )
-            st.altair_chart(chart_tags, use_container_width=True)
+            st.altair_chart(_altair_theme(chart_tags), use_container_width=True, theme=None)
 
 
 def _render_tag_pills(tags: List[str], pill_cls: str) -> str:
     if not tags:
-        return '<span style="color:#64748b;font-size:0.82rem;">(none)</span>'
+        return f'<span style="color:{_TEXT_MUTED};font-size:0.82rem;">(none)</span>'
     return "".join(f'<span class="ms-tag-pill {pill_cls}">{html.escape(t)}</span>' for t in tags)
 
 
@@ -603,13 +624,13 @@ def render_tag_impact_and_forensics(forensic_data: Optional[Dict[str, Any]]) -> 
             df_rob = pd.DataFrame(rob_rows, columns=["Image", "Metric", "Value"])
             chart_rob = (
                 alt.Chart(df_rob)
-                .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
+                .mark_bar(cornerRadius=0)
                 .encode(
                     x=alt.X("Image:N", sort=None, axis=alt.Axis(labelAngle=-25, title=None)),
                     y=alt.Y("Value:Q", scale=alt.Scale(domain=[0, 100]), title="Score (%)"),
                     color=alt.Color(
                         "Metric:N",
-                        scale=alt.Scale(domain=["Retention (%)", "Jaccard (%)"], range=[_ACCENT_CYAN, "#a855f7"]),
+                        scale=alt.Scale(domain=["Retention (%)", "Jaccard (%)"], range=[_ACCENT_CYAN, _WARN_AMBER]),
                     ),
                     xOffset="Metric:N",
                     tooltip=["Image", "Metric", alt.Tooltip("Value:Q", format=".1f")],
@@ -617,7 +638,7 @@ def render_tag_impact_and_forensics(forensic_data: Optional[Dict[str, Any]]) -> 
                 .properties(height=220, title="Per-Image Tag Stability")
             )
             if rob_rows:
-                st.altair_chart(chart_rob, use_container_width=True)
+                st.altair_chart(_altair_theme(chart_rob), use_container_width=True, theme=None)
             else:
                 st.info("Tag stability measurements are unavailable.")
 
@@ -631,7 +652,7 @@ def render_tag_impact_and_forensics(forensic_data: Optional[Dict[str, Any]]) -> 
             df_churn = pd.DataFrame(churn_rows, columns=["Image", "Type", "Count"])
             chart_churn = (
                 alt.Chart(df_churn)
-                .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
+                .mark_bar(cornerRadius=0)
                 .encode(
                     x=alt.X("Image:N", sort=None, axis=alt.Axis(labelAngle=-25, title=None)),
                     y=alt.Y("Count:Q", title="Tag Count"),
@@ -645,7 +666,7 @@ def render_tag_impact_and_forensics(forensic_data: Optional[Dict[str, Any]]) -> 
                 .properties(height=220, title="Lost vs. New Tags per Image")
             )
             if churn_rows:
-                st.altair_chart(chart_churn, use_container_width=True)
+                st.altair_chart(_altair_theme(chart_churn), use_container_width=True, theme=None)
             else:
                 st.info("Tag churn measurements are unavailable.")
 
@@ -663,7 +684,7 @@ def render_tag_impact_and_forensics(forensic_data: Optional[Dict[str, Any]]) -> 
             df_pert = pd.DataFrame(pert_rows)
             chart_pert = (
                 alt.Chart(df_pert)
-                .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3, color="#38bdf8")
+                .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3, color=_ACCENT_CYAN)
                 .encode(
                     x=alt.X("Image:N", sort=None, axis=alt.Axis(labelAngle=-25, title=None)),
                     y=alt.Y("L∞ Norm:Q", title="Actual L∞ Perturbation"),
@@ -671,7 +692,7 @@ def render_tag_impact_and_forensics(forensic_data: Optional[Dict[str, Any]]) -> 
                 )
                 .properties(height=160, title=f"Actual Tensor Perturbation Intensity (Budget ε = {epsilon:.6f})")
             )
-            st.altair_chart(chart_pert, use_container_width=True)
+            st.altair_chart(_altair_theme(chart_pert), use_container_width=True, theme=None)
 
     # ── A. Multi-Image Evidence Gallery (4 columns on wide screens) ──────────
     st.markdown("#### 🖼️ Multi-Image Evidence Gallery")

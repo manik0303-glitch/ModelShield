@@ -67,7 +67,7 @@ def test_loaded_simulated_snapshot_is_identified_before_running_gate():
 @pytest.mark.parametrize(
     ("workspace", "heading"),
     [
-        ("Test CIFAR-10 Dataset", "3. Test the CIFAR-10 Dataset"),
+        ("Test CIFAR-10 Dataset", "Test the CIFAR-10 Dataset"),
         ("Model Security Regression Gate", "Model Security Regression Gate"),
         ("Defense Verification Lab", "Defense Verification Lab"),
     ],
@@ -77,7 +77,7 @@ def test_integrated_workspace_can_open_without_loading_a_model(workspace, headin
     app.sidebar.radio[0].set_value(workspace).run(timeout=60)
 
     assert not app.exception
-    assert any(heading in header.value for header in app.header)
+    assert any(f">{heading}</h1>" in item.value for item in app.markdown)
 
 
 @pytest.mark.parametrize(
@@ -148,7 +148,7 @@ def test_cifar_snapshot_remains_available_after_navigation():
     assert not app.exception
     assert any("different settings" in item.value for item in app.info)
     assert not any(metric.label == "Clean accuracy" for metric in app.metric)
-    app.sidebar.selectbox[0].set_value(8).run(timeout=60)
+    next(box for box in app.selectbox if box.label == "Number of test images").set_value(8).run(timeout=60)
     app.slider(key="dataset_epsilon_slider").set_value(4).run(timeout=60)
     app.slider(key="dataset_pgd_steps_slider").set_value(3).run(timeout=60)
     app.button(key="btn_save_cifar_baseline").click().run(timeout=60)

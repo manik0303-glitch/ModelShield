@@ -10,7 +10,10 @@ st.set_page_config(
     layout="wide",
 )
 
-st.title("ModelShield")
+from ui.theme import apply_theme, topbar
+
+apply_theme("Red Team")
+topbar("Red Team")
 
 from model.ram_adapter import (
     get_ram_model,

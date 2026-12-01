@@ -12,6 +12,17 @@ from pathlib import Path
 import plotly.graph_objects as go
 import plotly.express as px
 
+from ui.theme import (
+    apply_theme,
+    topbar,
+    workspace_header,
+    sidebar_header,
+    sidebar_extra_link,
+    render_table,
+    render_bar_chart,
+    render_line_chart,
+    render_plotly,
+)
 from config import get_ram_plus_paths
 from model.load_model import (
     ModelConfigurationError,
@@ -94,62 +105,6 @@ st.set_page_config(
     page_icon="🛡️",
     layout="wide",
 )
-
-# -------------------- CYBER-SECURITY UI STYLING --------------------
-st.markdown("""
-<style>
-.ms-card {
-    background: linear-gradient(135deg, rgba(30, 41, 59, 0.7) 0%, rgba(15, 23, 42, 0.8) 100%);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 12px;
-    padding: 1.25rem;
-    box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.35);
-    margin-bottom: 1rem;
-}
-.ms-hero-validated {
-    background: linear-gradient(135deg, rgba(6, 78, 59, 0.4) 0%, rgba(15, 23, 42, 0.85) 100%);
-    border: 1px solid rgba(16, 185, 129, 0.4);
-    border-left: 5px solid #10B981;
-    border-radius: 12px;
-    padding: 1.25rem 1.5rem;
-    margin-bottom: 1rem;
-}
-.ms-hero-warning {
-    background: linear-gradient(135deg, rgba(120, 53, 15, 0.4) 0%, rgba(15, 23, 42, 0.85) 100%);
-    border: 1px solid rgba(245, 158, 11, 0.4);
-    border-left: 5px solid #F59E0B;
-    border-radius: 12px;
-    padding: 1.25rem 1.5rem;
-    margin-bottom: 1rem;
-}
-.ms-metric-box {
-    background: rgba(30, 41, 59, 0.5);
-    border: 1px solid rgba(255, 255, 255, 0.06);
-    border-radius: 10px;
-    padding: 0.9rem 1.1rem;
-    text-align: left;
-}
-.ms-metric-label {
-    font-size: 0.8rem;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: #94A3B8;
-    margin-bottom: 0.25rem;
-}
-.ms-metric-val {
-    font-size: 1.5rem;
-    font-weight: 700;
-    color: #F8FAFC;
-    line-height: 1.2;
-}
-.ms-metric-sub {
-    font-size: 0.75rem;
-    color: #64748B;
-    margin-top: 0.25rem;
-}
-</style>
-""", unsafe_allow_html=True)
-
 
 # -------------------- MODEL & DATA CACHING --------------------
 @st.cache_resource
@@ -266,8 +221,8 @@ def snapshot_from_cifar_session(role: str = "Snapshot"):
 
 def _render_cifar_regression_gate(device: torch.device):
     tab_live, tab_manual = st.tabs([
-        "🚀 Live Model Evaluation",
-        "📁 Snapshot Comparison & JSON Upload",
+        "Live Model Evaluation",
+        "Snapshot Comparison & JSON Upload",
     ])
 
     # =========================================================================
@@ -783,7 +738,12 @@ def _render_cifar_regression_gate(device: torch.device):
                     "Threshold Limit": th_display,
                     "Diagnostic Explanation": delta.reason,
                 })
-            st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+            render_table(
+                pd.DataFrame(rows),
+                title="Comparative metric analysis",
+                status_columns=["Status"],
+                max_rows=100,
+            )
 
         if res.failures:
             st.error("#### ❌ Critical Violations")
@@ -811,7 +771,12 @@ def _render_cifar_regression_gate(device: torch.device):
                             "Candidate": str(details.get("candidate")),
                             "Compatible": "✅ YES" if details.get("matched") else "❌ NO",
                         })
-                st.dataframe(pd.DataFrame(audit_rows), use_container_width=True, hide_index=True)
+                render_table(
+                    pd.DataFrame(audit_rows),
+                    title="Evaluation condition audit",
+                    status_columns=["Compatible"],
+                    max_rows=100,
+                )
 
         # STAGE 6: EXPORT REPORT
         st.markdown("### Stage 6 – Export Evaluation Artifacts")
@@ -862,8 +827,8 @@ def _render_ram_regression_gate(device: torch.device):
 
     inject_cyber_lab_css()
     tab_live, tab_manual = st.tabs([
-        "🚀 Live Model Evaluation",
-        "📁 Snapshot Comparison & JSON Upload",
+        "Live Model Evaluation",
+        "Snapshot Comparison & JSON Upload",
     ])
 
     # =========================================================================
@@ -1620,7 +1585,12 @@ def _render_ram_regression_gate(device: torch.device):
                     "Threshold Limit": th_display,
                     "Diagnostic Explanation": delta.reason,
                 })
-            st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+            render_table(
+                pd.DataFrame(rows),
+                title="Comparative metric analysis",
+                status_columns=["Status"],
+                max_rows=100,
+            )
 
         if res.failures:
             st.error("#### ❌ Critical Violations")
@@ -1648,7 +1618,12 @@ def _render_ram_regression_gate(device: torch.device):
                             "Candidate": str(details.get("candidate")),
                             "Compatible": "✅ YES" if details.get("matched") else "❌ NO",
                         })
-                st.dataframe(pd.DataFrame(audit_rows), use_container_width=True, hide_index=True)
+                render_table(
+                    pd.DataFrame(audit_rows),
+                    title="Evaluation condition audit",
+                    status_columns=["Compatible"],
+                    max_rows=100,
+                )
 
         if res.semantic_consistency_assessment:
             sc_info = res.semantic_consistency_assessment
@@ -1715,10 +1690,10 @@ def _render_ram_regression_gate(device: torch.device):
 
 
 def render_regression_gate_workspace():
-    st.header("⚖️ Model Security Regression Gate")
-    st.write(
+    workspace_header(
+        "Model Security Regression Gate", "Model Security Regression Gate",
         "Compare model evaluation snapshots, check their conditions, and report regression signals. "
-        "The evidence depends on the selected evaluation and its documented limitations."
+        "The evidence depends on the selected evaluation and its documented limitations.",
     )
 
     model_family = st.radio(
@@ -1742,35 +1717,35 @@ def render_regression_gate_workspace():
 
 
 # -------------------- HEADER / NAVIGATION --------------------
-st.title("🛡️ ModelShield · RAM++")
-st.subheader("Adversarial Robustness & Gradient-Masking Detector for Recognize Anything Plus")
-st.write(
-    "Evaluate multi-label open-vocabulary tagging under adversarial perturbation, "
-    "and diagnose gradient-masking artifacts (Athalye et al., ICML 2018)."
+WORKSPACES = [
+    "RAM++ Image Tagging",
+    "Test Your Own Image",
+    "Create an Adversarial Image",
+    "Dataset Tagging Robustness",
+    "Gradient Masking Lab",
+    "Test CIFAR-10 Dataset",
+    "Model Security Regression Gate",
+    "Defense Verification Lab",
+]
+sidebar_header(len(WORKSPACES))
+page = st.sidebar.radio("Missions", WORKSPACES, label_visibility="collapsed")
+st.sidebar.caption("RAM++ · CIFAR-10 · LOCAL RUNTIME")
+sidebar_extra_link("/ResNet_50_Diagnostics", "R50", "ResNet-50 Diagnostics")
+apply_theme(page)
+family = (
+    "CIFAR-10" if page in ("Test CIFAR-10 Dataset", "Defense Verification Lab")
+    else "RAM++ / CIFAR-10" if page == "Model Security Regression Gate"
+    else "RAM++"
 )
-
-page = st.sidebar.radio(
-    "Choose a workspace",
-    [
-        "RAM++ Image Tagging",
-        "Test Your Own Image",
-        "Create an Adversarial Image",
-        "Dataset Tagging Robustness",
-        "Gradient Masking Lab",
-        "Test CIFAR-10 Dataset",
-        "Model Security Regression Gate",
-        "Defense Verification Lab",
-    ],
-)
-st.sidebar.caption("RAM++ tagging and CIFAR-10 classification workspaces")
+topbar(page, family=family)
 
 
 # -------------------- OPTION 1: TEST OWN IMAGE --------------------
 if page == "Test Your Own Image":
-    st.header("1. Test Your Own Image")
-    st.write(
+    workspace_header(
+        page, "Test Your Own Image",
         "Upload an image to inspect RAM++ predicted tags and confidence levels. "
-        "Images are transformed to 384×384 standard resolution."
+        "Images are transformed to 384×384 standard resolution.",
     )
     uploaded_file = st.file_uploader(
         "Choose an image (JPG, JPEG, or PNG)",
@@ -1806,8 +1781,18 @@ if page == "Test Your Own Image":
                         "Tag": detected_tags,
                         "Confidence (%)": [round(c, 2) for c in detected_confs],
                     }).sort_values("Confidence (%)", ascending=False)
-                    st.dataframe(tag_df, use_container_width=True, hide_index=True)
-                    st.bar_chart(tag_df.set_index("Tag"))
+                    render_table(
+                        tag_df,
+                        title="Recognized tags",
+                        numeric_columns=["Confidence (%)"],
+                        max_rows=50,
+                    )
+                    render_bar_chart(
+                        tag_df.set_index("Tag"),
+                        title="Tag confidence",
+                        horizontal=True,
+                        height=240,
+                    )
                 else:
                     st.info("No tags crossed the confidence threshold for this image.")
         except Exception as exc:
@@ -1818,10 +1803,10 @@ if page == "Test Your Own Image":
 
 # -------------------- OPTION 2: CREATE ADVERSARIAL IMAGE --------------------
 elif page == "Create an Adversarial Image":
-    st.header("2. Create an Adversarial Image (Tag-Flipping Attack)")
-    st.write(
+    workspace_header(
+        page, "Create an Adversarial Image",
         "Generate multi-label adversarial perturbations against RAM++ using FGSM or PGD "
-        "guided by binary cross-entropy with logits."
+        "guided by binary cross-entropy with logits (tag-flipping attack).",
     )
     uploaded_file = st.file_uploader(
         "Choose an image", type=["jpg", "jpeg", "png"], key="attack_upload"
@@ -1893,13 +1878,17 @@ elif page == "Create an Adversarial Image":
                     st.caption("New tags differ from the clean prediction; their truth has not been verified.")
                 if not dropped_tags and not added_tags:
                     st.info("Tag set remained unchanged under this perturbation budget.")
+
         except Exception as exc:
             st.error(f"Adversarial generation failed: {exc}")
 
 
 # -------------------- OPTION 3: DATASET TAGGING ROBUSTNESS --------------------
 elif page == "Dataset Tagging Robustness":
-    st.header("3. Dataset Tagging Robustness & Gradient Masking Diagnostics")
+    workspace_header(
+        page, "Dataset Tagging Robustness & Gradient Masking Diagnostics",
+        "Audit RAM++ across a whole annotated image set and diagnose gradient masking.",
+    )
     st.caption(
         "Evaluates RAM++ multi-label tagging robustness against user-supplied JSON annotations "
         "loaded via TaggedImageDataset. No synthetic random-noise fallback is used. "
@@ -2225,11 +2214,11 @@ elif page == "Dataset Tagging Robustness":
                     title="1D Loss Landscape along Gradient Ray: clamp(x + alpha * sign(grad_x L))",
                     xaxis_title="Step Size alpha",
                     yaxis_title="Loss",
-                    template="plotly_dark",
+                    template="modelshield",
                     height=320,
                     margin=dict(l=20, r=20, t=40, b=20),
                 )
-                st.plotly_chart(fig_ray, use_container_width=True)
+                render_plotly(fig_ray)
             else:
                 st.info("Loss ray data not available.")
 
@@ -2243,19 +2232,19 @@ elif page == "Dataset Tagging Robustness":
                     x=[f"{s} steps" for s in steps_list],
                     y=asrs_list,
                     mode="lines+markers",
-                    line=dict(color="#60A5FA", width=3),
-                    marker=dict(size=8, color="#2563EB"),
+                    line=dict(color="#e8a33d", width=2),
+                    marker=dict(size=6, color="#e8a33d"),
                     name="PGD ASR"
                 ))
                 fig_str.update_layout(
                     title="Attack Strength Trajectory (PGD Step Count)",
                     xaxis_title="PGD Iterations",
                     yaxis_title="Attack Success Rate (%)",
-                    template="plotly_dark",
+                    template="modelshield",
                     height=320,
                     margin=dict(l=20, r=20, t=40, b=20),
                 )
-                st.plotly_chart(fig_str, use_container_width=True)
+                render_plotly(fig_str)
             else:
                 st.info("Attack trajectory data not available.")
 
@@ -2315,10 +2304,10 @@ elif page == "Dataset Tagging Robustness":
 
 # -------------------- OPTION 4: GRADIENT MASKING LAB --------------------
 elif page == "Gradient Masking Lab":
-    st.header("4. 🔬 Gradient Masking Lab (Controlled Simulation)")
-    st.write(
+    workspace_header(
+        "Gradient Masking Lab", "Gradient Masking Lab (Controlled Simulation)",
         "Evaluate the controlled input-quantization pipeline with RAM++ multi-label tagging, "
-        "comparing standard PGD against BPDA-assisted PGD."
+        "comparing standard PGD against BPDA-assisted PGD.",
     )
 
     st.subheader("Input Test Images")
@@ -2516,7 +2505,7 @@ elif page == "Gradient Masking Lab":
                     go.Bar(
                         x=attacks_names,
                         y=asr_values,
-                        marker_color=["#38BDF8", "#F59E0B", "#EF4444"],
+                        marker_color=["#5cc8d7", "#e8a33d", "#ff5c5c"],
                         text=[f"{v:.1f}%" for v in asr_values],
                         textposition="auto",
                     )
@@ -2524,11 +2513,11 @@ elif page == "Gradient Masking Lab":
                 fig_attacks.update_layout(
                     title="Attack success rates",
                     yaxis_title="Attack Success Rate (%)",
-                    template="plotly_dark",
+                    template="modelshield",
                     height=320,
                     margin=dict(l=20, r=20, t=40, b=20),
                 )
-                st.plotly_chart(fig_attacks, use_container_width=True)
+                render_plotly(fig_attacks)
             else:
                 st.info("Attack success comparison is unavailable because one or more attacks were not measured.")
 
@@ -2553,8 +2542,8 @@ elif page == "Gradient Masking Lab":
                     y=masked_losses,
                     mode="lines+markers",
                     name="Masked Defense (Ordinary Grad)",
-                    line=dict(color="#EF4444", width=3, dash="dash"),
-                    marker=dict(size=8, symbol="circle"),
+                    line=dict(color="#ff5c5c", width=2, dash="dash"),
+                    marker=dict(size=6, symbol="circle"),
                 ))
                 
                 # BPDA Loss Line (Climbing curve if available)
@@ -2564,20 +2553,20 @@ elif page == "Gradient Masking Lab":
                         y=bpda_losses,
                         mode="lines+markers",
                         name="BPDA Adaptive Grad (Bypass)",
-                        line=dict(color="#10B981", width=3),
-                        marker=dict(size=8, symbol="diamond"),
+                        line=dict(color="#46c46f", width=2),
+                        marker=dict(size=6, symbol="diamond"),
                     ))
 
                 fig_ray.update_layout(
                     title="1D Loss Landscape Ray",
                     xaxis_title="Step Distance along Gradient Direction (α)",
                     yaxis_title="Cross-Entropy / BCE Loss",
-                    template="plotly_dark",
+                    template="modelshield",
                     height=320,
                     margin=dict(l=20, r=20, t=40, b=20),
                     legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
                 )
-                st.plotly_chart(fig_ray, use_container_width=True)
+                render_plotly(fig_ray)
             else:
                 # Fallback to gradient norm comparison chart
                 g_checks = meas.get("gradient_checks", {})
@@ -2588,7 +2577,7 @@ elif page == "Gradient Masking Lab":
                         go.Bar(
                             x=["Masked (Quantized) Grad L2", "BPDA Straight-Through Grad L2"],
                             y=[ord_norm, bpda_norm],
-                            marker_color=["#64748B", "#10B981"],
+                            marker_color=["#5b6b77", "#46c46f"],
                             text=[f"{ord_norm:.2e}", f"{bpda_norm:.2e}"],
                             textposition="auto",
                         )
@@ -2596,11 +2585,11 @@ elif page == "Gradient Masking Lab":
                     fig_grad.update_layout(
                         title="Input Gradient Magnitude Comparison (L2 Norm)",
                         yaxis_title="Gradient L2 Norm",
-                        template="plotly_dark",
+                        template="modelshield",
                         height=320,
                         margin=dict(l=20, r=20, t=40, b=20),
                     )
-                    st.plotly_chart(fig_grad, use_container_width=True)
+                    render_plotly(fig_grad)
                 else:
                     st.info("Loss ray and gradient norm comparison are unavailable.")
 
@@ -2759,8 +2748,10 @@ elif page == "Gradient Masking Lab":
 
 
 elif page == "RAM++ Image Tagging":
-    st.header("RAM++ Image Tagging")
-    st.write("Upload an image to generate image tags using the RAM++ model.")
+    workspace_header(
+        page, "RAM++ Image Tagging",
+        "Upload an image to generate image tags using the RAM++ model.",
+    )
 
     uploaded = st.file_uploader(
         "Upload an image",
@@ -2794,21 +2785,26 @@ elif page == "RAM++ Image Tagging":
 
 
 elif page == "Test CIFAR-10 Dataset":
-    st.header("3. Test the CIFAR-10 Dataset")
-    st.write(
+    workspace_header(
+        page, "Test the CIFAR-10 Dataset",
         "Evaluate the pretrained model on a small CIFAR-10 sample, compare clean predictions "
-        "with FGSM and PGD attacks, and run ModelShield's trust checks."
+        "with FGSM and PGD attacks, and run ModelShield's trust checks.",
     )
-    with st.sidebar:
-        st.subheader("CIFAR-10 Evaluation Settings")
-        dataset_size = st.selectbox("Number of test images", [8, 16, 32], index=2)
-        dataset_epsilon_pixels = st.slider(
-            "Dataset attack epsilon (pixel levels / 255)",
-            min_value=1, max_value=16, value=8, key="dataset_epsilon_slider",
-        )
-        dataset_pgd_steps = st.slider(
-            "Dataset PGD iterations", min_value=1, max_value=20, value=10, key="dataset_pgd_steps_slider"
-        )
+    with st.container(border=True):
+        st.markdown("### CIFAR-10 Evaluation Settings")
+        cfg1, cfg2, cfg3 = st.columns(3)
+        with cfg1:
+            dataset_size = st.selectbox("Number of test images", [8, 16, 32], index=2)
+        with cfg2:
+            dataset_epsilon_pixels = st.slider(
+                "Dataset attack epsilon (pixel levels / 255)",
+                min_value=1, max_value=16, value=8, key="dataset_epsilon_slider",
+            )
+        with cfg3:
+            dataset_pgd_steps = st.slider(
+                "Dataset PGD iterations", min_value=1, max_value=20, value=10,
+                key="dataset_pgd_steps_slider",
+            )
 
     if st.button("Run CIFAR-10 Evaluation", type="primary", key="run_cifar_evaluation"):
         st.session_state.pop("cifar_eval_results", None)
@@ -2896,7 +2892,7 @@ elif page == "Test CIFAR-10 Dataset":
             {"Accuracy (%)": [results["clean_accuracy"], results["fgsm_accuracy"], results["pgd_accuracy"]]},
             index=["Clean", "FGSM", "PGD"],
         )
-        st.bar_chart(accuracy_df)
+        render_bar_chart(accuracy_df, title="Accuracy by condition", height=260)
 
         st.subheader("Worst-Case Attack Analysis")
         a, b, c = st.columns(3)
@@ -2922,7 +2918,12 @@ elif page == "Test CIFAR-10 Dataset":
             }
             for name, result in checks.items()
         ]
-        st.dataframe(pd.DataFrame(check_rows), use_container_width=True, hide_index=True)
+        render_table(
+            pd.DataFrame(check_rows),
+            title="Trust checks",
+            status_columns=["Status"],
+            max_rows=100,
+        )
 
         st.subheader("⚖️ Model Security Regression Gate Snapshots")
         st.caption("Capture this evaluation run for comparison in the Regression Gate workspace:")
@@ -3093,7 +3094,7 @@ elif page == "Test CIFAR-10 Dataset":
                         {"Loss": l_ray["losses"]},
                         index=[f"α = {a:.4f}" for a in l_ray["alphas"]],
                     )
-                    st.line_chart(ray_df)
+                    render_line_chart(ray_df, title="Loss landscape ray", height=240)
                 else:
                     st.info("Loss ray profile not available.")
 
@@ -3106,7 +3107,7 @@ elif page == "Test CIFAR-10 Dataset":
                         {"Attack Success Rate (%)": step_data["success_rates"]},
                         index=[f"{s} steps" for s in step_data["steps"]],
                     )
-                    st.line_chart(str_df)
+                    render_line_chart(str_df, title="Attack strength trajectory", height=240)
                 else:
                     st.info("Strength trajectory not available.")
 
@@ -3126,7 +3127,7 @@ elif page == "Test CIFAR-10 Dataset":
                         str(g_health.get("non_finite")),
                     ],
                 })
-                st.dataframe(gh_df, use_container_width=True, hide_index=True)
+                render_table(gh_df, title="Gradient health", max_rows=20)
 
             with st.expander("Signal 2: 1D Loss Landscape Directional Monotonicity", expanded=False):
                 st.write(f"**Status:** `{l_ray.get('status', 'N/A')}`")
@@ -3136,7 +3137,7 @@ elif page == "Test CIFAR-10 Dataset":
                         "Alpha Perturbation": [f"{a:.5f}" for a in l_ray["alphas"]],
                         "Measured Cross-Entropy Loss": [f"{l:.6f}" for l in l_ray["losses"]],
                     })
-                    st.dataframe(lr_df, use_container_width=True, hide_index=True)
+                    render_table(lr_df, title="Loss landscape samples", max_rows=100)
 
             with st.expander("Signal 3: PGD Random Restart Sensitivity", expanded=False):
                 st.write(f"**Status:** `{p_rest.get('status', 'N/A')}`")
@@ -3146,7 +3147,7 @@ elif page == "Test CIFAR-10 Dataset":
                         "Restart": [f"Restart #{i+1}" for i in range(len(p_rest["restart_success_rates"]))],
                         "Attack Success Rate (%)": [f"{r:.2f}%" for r in p_rest["restart_success_rates"]],
                     })
-                    st.dataframe(pr_df, use_container_width=True, hide_index=True)
+                    render_table(pr_df, title="PGD restart sensitivity", max_rows=100)
 
             with st.expander("Signal 4: Attack Strength Consistency (Steps & Epsilon)", expanded=False):
                 st.write(f"**Status:** `{sig_strength.get('status', 'N/A')}`")
@@ -3161,7 +3162,7 @@ elif page == "Test CIFAR-10 Dataset":
                         "Epsilon Budget": [f"{e:.4f}" for e in eps_data["epsilons"]],
                         "Attack Success Rate (%)": [f"{r:.2f}%" for r in eps_data.get("success_rates", [])],
                     })
-                    st.dataframe(eps_df, use_container_width=True, hide_index=True)
+                    render_table(eps_df, title="Epsilon sweep", max_rows=100)
 
             with st.expander("Signal 5: FGSM vs Iterative PGD Comparison", expanded=False):
                 st.write(f"**Status:** `{fg_pgd.get('status', 'N/A')}`")
@@ -3213,19 +3214,16 @@ elif page == "Test CIFAR-10 Dataset":
             )
 
     else:
-        st.info("Choose the evaluation settings in the sidebar, then click **Run CIFAR-10 Evaluation**.")
+        st.info("Choose the evaluation settings above, then click **Run CIFAR-10 Evaluation**.")
 
 elif page == "Model Security Regression Gate":
     render_regression_gate_workspace()
 
 elif page == "Defense Verification Lab":
-    st.divider()
-
-    st.header("🛡️ Defense Verification Lab")
-
-    st.write(
+    workspace_header(
+        "Defense Verification Lab", "Defense Verification Lab",
         "Compare the original model against an experimental "
-        "input-quantization defense using CIFAR-10 images."
+        "input-quantization defense using CIFAR-10 images.",
     )
 
     st.info(
@@ -3234,36 +3232,39 @@ elif page == "Defense Verification Lab":
         "against adaptive attacks."
     )
 
-    # Defense settings
-    defense_levels = st.selectbox(
-        "Quantization levels",
-        options=[4, 8, 16, 32, 64],
-        index=2,
-        key="defense_levels",
-    )
-
-    defense_epsilon_pixels = st.slider(
-        "Perturbation budget (epsilon)",
-        min_value=1,
-        max_value=16,
-        value=8,
-        key="defense_epsilon",
-    )
-
-    defense_pgd_steps = st.slider(
-        "PGD iterations",
-        min_value=1,
-        max_value=10,
-        value=3,
-        key="defense_pgd_steps",
-    )
-
-    defense_sample_count = st.selectbox(
-        "Number of CIFAR-10 images",
-        options=[8, 16, 32],
-        index=0,
-        key="defense_sample_count",
-    )
+    with st.container(border=True):
+        st.markdown("### Evaluation Settings")
+        dcfg1, dcfg2, dcfg3, dcfg4 = st.columns(4)
+        with dcfg1:
+            defense_levels = st.selectbox(
+                "Quantization levels",
+                options=[4, 8, 16, 32, 64],
+                index=2,
+                key="defense_levels",
+            )
+        with dcfg2:
+            defense_epsilon_pixels = st.slider(
+                "Perturbation budget (epsilon)",
+                min_value=1,
+                max_value=16,
+                value=8,
+                key="defense_epsilon",
+            )
+        with dcfg3:
+            defense_pgd_steps = st.slider(
+                "PGD iterations",
+                min_value=1,
+                max_value=10,
+                value=3,
+                key="defense_pgd_steps",
+            )
+        with dcfg4:
+            defense_sample_count = st.selectbox(
+                "Number of CIFAR-10 images",
+                options=[8, 16, 32],
+                index=0,
+                key="defense_sample_count",
+            )
 
     run_defense_button = st.button(
         "Run Defense Verification",
@@ -3419,7 +3420,7 @@ elif page == "Defense Verification Lab":
 
         st.subheader("Accuracy Comparison")
 
-        st.bar_chart(comparison_data)
+        render_bar_chart(comparison_data, title="Accuracy comparison", height=280)
 
         # Attack success rates
         st.subheader("Attack Success Rate")
@@ -3438,7 +3439,7 @@ elif page == "Defense Verification Lab":
             index=["FGSM", "PGD"],
         )
 
-        st.bar_chart(attack_data)
+        render_bar_chart(attack_data, title="Attack success rate", height=280)
 
         # Explain the result
         st.subheader("Defense Summary")

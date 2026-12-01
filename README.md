@@ -141,8 +141,13 @@ Launch the Streamlit dashboard:
 ```powershell
 streamlit run app.py
 ```
-Open your browser to `http://localhost:8501`. In the left sidebar, navigate to:
-**`⚔️ Adaptive Red-Team Mission Lab`**
+Open your browser to `http://localhost:8501`. For the separate Adaptive
+Red-Team Mission Lab, run `streamlit run red_team_app.py` instead.
+
+The dashboard uses a dark mission-control layout. Select a workspace in the
+sidebar to see its inputs and results; tables scroll to show all result rows.
+After updating UI modules or the Streamlit theme configuration, restart the
+server if the browser still shows an old version or an import error.
 
 The Gradient Masking Lab defaults to the real RAM++ model and requires the
 checkpoint and upstream code from the RAM++ setup above. For an offline
