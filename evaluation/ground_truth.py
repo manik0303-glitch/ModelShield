@@ -4,16 +4,14 @@ Ground-Truth Tag Annotations for the ModelShield RAM++ Benchmark Dataset.
 DESIGN RATIONALE
 ────────────────
 The 8-image benchmark is sourced from CIFAR-10 (upscaled to 384×384).
-Each image has a known CIFAR-10 class label. We therefore have class-level
-ground truth: a minimal set of tags that the model MUST correctly predict
-to demonstrate subject identification.
+Each image has a CIFAR-10 class label. The associated tag lists are heuristic
+class-related alternatives, not exhaustive verified labels for each image.
 
 WHAT THESE ANNOTATIONS ARE
 ───────────────────────────
-  • Class-level annotations: tags that unambiguously name the primary subject
-    of each benchmark image based on its CIFAR-10 class.
-  • Minimal by design: RAM++ may (correctly) predict many additional scene
-    tags (background, texture, attribute). Those are NOT penalised.
+  • Class-level tag sets: approximate class-related alternatives, some broad
+    or more specific than the CIFAR-10 class.
+  • Partial by design: additional valid tags can be counted as non-matches.
 
 WHAT THESE ANNOTATIONS ARE NOT
 ────────────────────────────────
@@ -26,10 +24,9 @@ WHAT THESE ANNOTATIONS ARE NOT
 
 LIMITATION
 ──────────
-  P/R/F1 against class-level ground truth is a subject-recall test, not a
-  full scene-understanding evaluation. High recall confirms the model correctly
-  identifies the primary subject. High precision alone is not sufficient if
-  recall is low.
+  Overlap with class-related tag sets is a heuristic smoke check, not full
+  multi-label precision or recall. Even a match can be a broad tag such as
+  "animal" and does not prove correct identification of the specific subject.
 
   The 8-image benchmark is a smoke-test dataset. P/R/F1 values derived from
   it are indicative only. Do NOT make broad model quality claims from 8 images.
@@ -37,7 +34,7 @@ LIMITATION
 
 from __future__ import annotations
 
-from typing import Dict, FrozenSet, List, Optional, Tuple
+from typing import Dict, FrozenSet, List, Optional, Set, Tuple
 
 # ── Class-level minimal ground-truth tag annotations ──────────────────────
 # Key   : benchmark filename (matches ensure_benchmark_dataset output)
@@ -114,6 +111,7 @@ def compute_precision_recall_f1(
 
 def evaluate_benchmark_quality(
     image_name_to_tags: Dict[str, List[str]],
+    verified_filenames: Optional[Set[str]] = None,
 ) -> Dict[str, Dict]:
     """
     Evaluates per-image and aggregate Precision/Recall/F1 for a set of RAM++
@@ -136,6 +134,8 @@ def evaluate_benchmark_quality(
     n_with_gt = 0
 
     for img_name, pred_tags in sorted(image_name_to_tags.items()):
+        if verified_filenames is not None and img_name not in verified_filenames:
+            continue  # Unverified image - never assign CIFAR-10 annotations
         gt = BENCHMARK_GROUND_TRUTH.get(img_name)
         if gt is None:
             continue  # No ground truth for this image — skip silently
@@ -165,7 +165,8 @@ def evaluate_benchmark_quality(
             "mean_f1": None,
             "subject_recall_rate": None,
             "n_images_with_gt": 0,
-            "limitation_note": "No ground-truth annotations available for the evaluated images.",
+            "metric_scope": "unavailable",
+            "limitation_note": "No ground-truth annotations available for the evaluated verified images.",
         }}
 
     subject_found_count = sum(1 for v in per_image.values() if v["subject_found"])
@@ -178,10 +179,12 @@ def evaluate_benchmark_quality(
             "mean_f1": round(sum(f1s) / n_with_gt, 4),
             "subject_recall_rate": round(subject_found_count / n_with_gt * 100.0, 2),
             "n_images_with_gt": n_with_gt,
+            "metric_scope": "partial_class_synonym_smoke_check",
             "limitation_note": (
-                "P/R/F1 are computed against class-level CIFAR-10 annotations only. "
+                "Values are computed against a partial class-level CIFAR-10 synonym set, "
+                "not full multi-label accuracy, precision, or recall. "
                 "RAM++ may predict valid additional scene tags not counted in ground truth. "
-                "This 8-image benchmark is a smoke-test dataset — values are indicative, "
+                "This 8-image benchmark is a smoke-test dataset - values are indicative, "
                 "not statistically representative of general model performance."
             ),
         },

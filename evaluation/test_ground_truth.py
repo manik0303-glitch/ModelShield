@@ -233,5 +233,17 @@ class TestEvaluateBenchmarkQuality(unittest.TestCase):
         self.assertEqual(result["aggregate"]["n_images_with_gt"], 1)
 
 
+
+    def test_unverified_filenames_are_excluded_when_verified_set_provided(self):
+        """Unverified images must not receive CIFAR-10 annotations even with matching names."""
+        result = evaluate_benchmark_quality(
+            {"01_airplane.png": ["airplane"], "04_cat.png": ["cat"]},
+            verified_filenames={"04_cat.png"},
+        )
+        self.assertNotIn("01_airplane.png", result["per_image"])
+        self.assertIn("04_cat.png", result["per_image"])
+        self.assertEqual(result["aggregate"]["n_images_with_gt"], 1)
+        self.assertEqual(result["aggregate"]["metric_scope"], "partial_class_synonym_smoke_check")
+
 if __name__ == "__main__":
     unittest.main()

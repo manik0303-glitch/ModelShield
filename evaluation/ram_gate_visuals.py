@@ -8,7 +8,7 @@ Provides dark-themed, high-clarity visual components:
   3. Prominent Security Verdict Panel
   4. Interactive Altair Comparative Analytics
   5. Tag Impact Explorer (Shared / Lost / New tags)
-  6. Per-Image Forensic Inspection with Adversarial Perturbation Heatmap
+  6. Per-Image Forensic Inspection with Perturbation Statistics
 """
 
 from __future__ import annotations
@@ -21,9 +21,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 from PIL import Image
-from torchvision.transforms.functional import to_tensor as tv_to_tensor
 
-from evaluation.ram_eval import perturb_image_tensor
 from evaluation.regression_gate import (
     EvaluationSnapshot,
     GateVerdict,
@@ -222,13 +220,13 @@ def render_execution_pipeline(
 ) -> None:
     """
     Renders the horizontal execution pipeline:
-    Input Dataset → Baseline Model → Candidate Model → Adversarial Evaluation → Regression Analysis → Verdict
+    Input Dataset → Baseline Model → Candidate Model → Perturbation Evaluation → Regression Analysis → Verdict
     """
     stages = [
         ("1. Input Dataset", "Benchmark / Upload"),
         ("2. Baseline Model", "Reference Inference"),
         ("3. Candidate Model", "Target Inference"),
-        ("4. Adversarial Eval", "L∞ Perturbations"),
+        ("4. Perturbation Eval", "L∞ Perturbations"),
         ("5. Regression Analysis", "Delta & Trust Audit"),
         ("6. Gate Verdict", gate_result.verdict.value if gate_result else "Pending"),
     ]
@@ -349,7 +347,7 @@ def render_comparative_analytics(
     col_l, col_r = st.columns(2)
     with col_l:
         if rate_rows:
-            st.markdown("**Clean vs Adversarial Robustness (%)**")
+            st.markdown("**Clean vs Perturbed Tag Stability (%)**")
             df_rates = pd.DataFrame(rate_rows)
             chart_rates = (
                 alt.Chart(df_rates)
@@ -396,11 +394,11 @@ def render_comparative_analytics(
     # Latency & Tag Count Comparison
     col_b1, col_b2 = st.columns(2)
     with col_b1:
-        b_lat = base_snap.metrics.get("mean_latency_ms", 0.0)
-        c_lat = cand_snap.metrics.get("mean_latency_ms", 0.0)
+        b_lat = base_snap.metrics.get("mean_latency_ms")
+        c_lat = cand_snap.metrics.get("mean_latency_ms")
         df_lat = pd.DataFrame([
-            {"Model": "Baseline", "Median Latency (ms)": b_lat},
-            {"Model": "Candidate", "Median Latency (ms)": c_lat},
+            {"Model": "Baseline", "Mean Latency (ms)": b_lat},
+            {"Model": "Candidate", "Mean Latency (ms)": c_lat},
         ])
         st.markdown("**Inference Latency Comparison (Lower is Better)**")
         chart_lat = (
@@ -408,13 +406,15 @@ def render_comparative_analytics(
             .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4, size=50)
             .encode(
                 x=alt.X("Model:N", title=None),
-                y=alt.Y("Median Latency (ms):Q"),
+                y=alt.Y("Mean Latency (ms):Q"),
                 color=alt.Color("Model:N", scale=alt.Scale(domain=["Baseline", "Candidate"], range=[_ACCENT_CYAN, "#a855f7"]), legend=None),
-                tooltip=["Model", alt.Tooltip("Median Latency (ms):Q", format=".2f")],
+                tooltip=["Model", alt.Tooltip("Mean Latency (ms):Q", format=".2f")],
             )
             .properties(height=220)
         )
         st.altair_chart(chart_lat, use_container_width=True)
+        if b_lat is None or c_lat is None:
+            st.caption("Missing latency measurements are omitted, not treated as zero.")
 
     with col_b2:
         tag_metrics = [
@@ -425,8 +425,10 @@ def render_comparative_analytics(
         tag_rows = []
         for label, key in tag_metrics:
             if key in base_snap.metrics or key in cand_snap.metrics:
-                tag_rows.append({"Metric": label, "Model": "Baseline", "Tags": base_snap.metrics.get(key, 0.0)})
-                tag_rows.append({"Metric": label, "Model": "Candidate", "Tags": cand_snap.metrics.get(key, 0.0)})
+                for name, snapshot in (("Baseline", base_snap), ("Candidate", cand_snap)):
+                    value = snapshot.metrics.get(key)
+                    if value is not None:
+                        tag_rows.append({"Metric": label, "Model": name, "Tags": value})
         if tag_rows:
             st.markdown("**Tag Volume & Perturbation Churn**")
             df_tags = pd.DataFrame(tag_rows)
@@ -482,19 +484,23 @@ def compute_forensic_gallery_summary(forensic_data: Optional[Dict[str, Any]]) ->
         lost_vs_base = sorted(b_set - c_set) if b_rec else []
         new_vs_base = sorted(c_set - b_set) if b_rec else []
 
-        adv_lost = c_rec.get("lost_tags", [])
-        adv_new = c_rec.get("new_tags", [])
-        retention = float(c_rec.get("retention", 100.0))
-        jaccard = float(c_rec.get("jaccard", 100.0))
+        adv_lost = c_rec.get("lost_tags") or []
+        adv_new = c_rec.get("new_tags") or []
+        retention = c_rec.get("retention")
+        jaccard = c_rec.get("jaccard")
 
-        # Regression status: consider both adversarial tag loss and cross-model loss vs baseline
-        effective_lost = len(lost_vs_base) if b_rec else len(adv_lost)
-        effective_new = len(new_vs_base) if b_rec else len(adv_new)
+        measured = bool(c_rec.get("perturbation_evaluated", c_rec.get(
+            "adversarial_evaluated", forensic_data.get("perturbation_evaluated", forensic_data.get("evaluate_adversarial", False))
+        )))
+        effective_lost = len(lost_vs_base) if b_rec else (len(adv_lost) if measured else None)
+        effective_new = len(new_vs_base) if b_rec else (len(adv_new) if measured else None)
 
-        if retention < 60.0 or jaccard < 50.0 or (b_rec and len(b_set) > 0 and len(lost_vs_base) >= max(2, len(b_set) // 2)):
+        if (retention is not None and retention < 60.0) or (jaccard is not None and jaccard < 50.0) or (b_rec and len(b_set) > 0 and len(lost_vs_base) >= max(2, len(b_set) // 2)):
             status = "FAIL"
-        elif retention < 90.0 or jaccard < 85.0 or effective_lost > 0:
+        elif (retention is not None and retention < 90.0) or (jaccard is not None and jaccard < 85.0) or (effective_lost is not None and effective_lost > 0):
             status = "WARN"
+        elif retention is None or jaccard is None:
+            status = "NOT_RUN"
         else:
             status = "OK"
 
@@ -502,8 +508,8 @@ def compute_forensic_gallery_summary(forensic_data: Optional[Dict[str, Any]]) ->
             "idx": idx,
             "image_name": img_name,
             "status": status,
-            "retention": round(retention, 2),
-            "jaccard": round(jaccard, 2),
+            "retention": round(retention, 2) if retention is not None else None,
+            "jaccard": round(jaccard, 2) if jaccard is not None else None,
             "adv_lost_count": len(adv_lost),
             "adv_new_count": len(adv_new),
             "lost_vs_base_count": len(lost_vs_base),
@@ -511,15 +517,15 @@ def compute_forensic_gallery_summary(forensic_data: Optional[Dict[str, Any]]) ->
             "display_lost_count": effective_lost,
             "display_new_count": effective_new,
             "clean_tags": c_clean,
-            "adv_tags": c_rec.get("adv_tags", []),
-            "overlap_tags": c_rec.get("overlap_tags", []),
+            "adv_tags": c_rec.get("adv_tags") or [],
+            "overlap_tags": c_rec.get("overlap_tags") or [],
             "adv_lost_tags": adv_lost,
             "adv_new_tags": adv_new,
             "base_clean_tags": b_clean,
             "shared_vs_base": shared_vs_base,
             "lost_vs_base": lost_vs_base,
             "new_vs_base": new_vs_base,
-            "adversarial_evaluated": bool(c_rec.get("adversarial_evaluated", forensic_data.get("evaluate_adversarial", True))),
+            "perturbation_evaluated": measured,
             "perturbation_linf": c_rec.get("perturbation_linf"),
             "perturbation_l2": c_rec.get("perturbation_l2"),
             "perturbation_mean_abs": c_rec.get("perturbation_mean_abs"),
@@ -528,12 +534,15 @@ def compute_forensic_gallery_summary(forensic_data: Optional[Dict[str, Any]]) ->
     if not rows:
         return None
 
-    n = float(len(rows))
-    images_with_regressions = sum(1 for r in rows if r["status"] != "OK")
-    avg_retention = round(sum(r["retention"] for r in rows) / n, 2)
-    avg_jaccard = round(sum(r["jaccard"] for r in rows) / n, 2)
-    avg_lost = round(sum(r["display_lost_count"] for r in rows) / n, 2)
-    avg_new = round(sum(r["display_new_count"] for r in rows) / n, 2)
+    images_with_regressions = sum(1 for r in rows if r["status"] in ("WARN", "FAIL"))
+    retention_values = [r["retention"] for r in rows if r["retention"] is not None]
+    jaccard_values = [r["jaccard"] for r in rows if r["jaccard"] is not None]
+    avg_retention = round(sum(retention_values) / len(retention_values), 2) if retention_values else None
+    avg_jaccard = round(sum(jaccard_values) / len(jaccard_values), 2) if jaccard_values else None
+    lost_values = [r["display_lost_count"] for r in rows if r["display_lost_count"] is not None]
+    new_values = [r["display_new_count"] for r in rows if r["display_new_count"] is not None]
+    avg_lost = round(sum(lost_values) / len(lost_values), 2) if lost_values else None
+    avg_new = round(sum(new_values) / len(new_values), 2) if new_values else None
 
     return {
         "total_images": len(rows),
@@ -551,7 +560,7 @@ def render_tag_impact_and_forensics(forensic_data: Optional[Dict[str, Any]]) -> 
     """
     Renders the compact Multi-Image Forensic Report:
       - Dataset-level summary metrics
-      - Aggregate adversarial & tag-churn visualizations
+      - Aggregate perturbation and tag-churn visualizations
       - 4-column responsive thumbnail evidence gallery
       - Click-to-expand single-image forensic detail panel (avoids stacking full-size images)
     """
@@ -569,25 +578,29 @@ def render_tag_impact_and_forensics(forensic_data: Optional[Dict[str, Any]]) -> 
         "Click **Inspect** on any thumbnail to expand its detailed tag comparison. "
         "(`inference_ram` returns discrete tag sets without confidence scores, so scores are not fabricated.)"
     )
+    if forensic_data.get("perturbation_method") == "seeded_random_sign_noise_v1":
+        st.caption("Perturbations are seeded random sign noise, not adversarial attacks; these are noise-stability results.")
 
     # ── B. Dataset-Level Summary ─────────────────────────────────────────────
     s1, s2, s3, s4, s5, s6 = st.columns(6)
     s1.metric("Images Evaluated", str(summary["total_images"]))
     s2.metric("With Regressions", str(summary["images_with_regressions"]))
-    s3.metric("Avg Tag Retention", f"{summary['avg_retention']:.1f}%")
-    s4.metric("Avg Jaccard Sim.", f"{summary['avg_jaccard']:.1f}%")
-    s5.metric("Avg Lost Tags / Img", f"{summary['avg_lost_tags']:.2f}")
-    s6.metric("Avg New Tags / Img", f"{summary['avg_new_tags']:.2f}")
+    s3.metric("Avg Tag Retention", f"{summary['avg_retention']:.1f}%" if summary["avg_retention"] is not None else "Unavailable")
+    s4.metric("Avg Jaccard Sim.", f"{summary['avg_jaccard']:.1f}%" if summary["avg_jaccard"] is not None else "Unavailable")
+    s5.metric("Avg Lost Tags / Img", f"{summary['avg_lost_tags']:.2f}" if summary["avg_lost_tags"] is not None else "Unavailable")
+    s6.metric("Avg New Tags / Img", f"{summary['avg_new_tags']:.2f}" if summary["avg_new_tags"] is not None else "Unavailable")
 
-    # ── C. Aggregate Adversarial Visualization ───────────────────────────────
-    with st.expander("📊 Aggregate Robustness & Tag Churn Charts", expanded=True):
+    # ── C. Aggregate Perturbation Visualization ──────────────────────────────
+    with st.expander("📊 Aggregate Tag Stability & Churn Charts", expanded=True):
         agg_c1, agg_c2 = st.columns(2)
         with agg_c1:
             rob_rows = []
             for r in rows:
-                rob_rows.append({"Image": r["image_name"], "Metric": "Retention (%)", "Value": r["retention"]})
-                rob_rows.append({"Image": r["image_name"], "Metric": "Jaccard (%)", "Value": r["jaccard"]})
-            df_rob = pd.DataFrame(rob_rows)
+                if r["retention"] is not None:
+                    rob_rows.append({"Image": r["image_name"], "Metric": "Retention (%)", "Value": r["retention"]})
+                if r["jaccard"] is not None:
+                    rob_rows.append({"Image": r["image_name"], "Metric": "Jaccard (%)", "Value": r["jaccard"]})
+            df_rob = pd.DataFrame(rob_rows, columns=["Image", "Metric", "Value"])
             chart_rob = (
                 alt.Chart(df_rob)
                 .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
@@ -601,16 +614,21 @@ def render_tag_impact_and_forensics(forensic_data: Optional[Dict[str, Any]]) -> 
                     xOffset="Metric:N",
                     tooltip=["Image", "Metric", alt.Tooltip("Value:Q", format=".1f")],
                 )
-                .properties(height=220, title="Per-Image Robustness Distribution")
+                .properties(height=220, title="Per-Image Tag Stability")
             )
-            st.altair_chart(chart_rob, use_container_width=True)
+            if rob_rows:
+                st.altair_chart(chart_rob, use_container_width=True)
+            else:
+                st.info("Tag stability measurements are unavailable.")
 
         with agg_c2:
             churn_rows = []
             for r in rows:
-                churn_rows.append({"Image": r["image_name"], "Type": "Lost Tags", "Count": r["display_lost_count"]})
-                churn_rows.append({"Image": r["image_name"], "Type": "New Tags", "Count": r["display_new_count"]})
-            df_churn = pd.DataFrame(churn_rows)
+                if r["display_lost_count"] is not None:
+                    churn_rows.append({"Image": r["image_name"], "Type": "Lost Tags", "Count": r["display_lost_count"]})
+                if r["display_new_count"] is not None:
+                    churn_rows.append({"Image": r["image_name"], "Type": "New Tags", "Count": r["display_new_count"]})
+            df_churn = pd.DataFrame(churn_rows, columns=["Image", "Type", "Count"])
             chart_churn = (
                 alt.Chart(df_churn)
                 .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
@@ -626,7 +644,10 @@ def render_tag_impact_and_forensics(forensic_data: Optional[Dict[str, Any]]) -> 
                 )
                 .properties(height=220, title="Lost vs. New Tags per Image")
             )
-            st.altair_chart(chart_churn, use_container_width=True)
+            if churn_rows:
+                st.altair_chart(chart_churn, use_container_width=True)
+            else:
+                st.info("Tag churn measurements are unavailable.")
 
         # Real tensor perturbation intensity chart (only when actual stats exist)
         pert_rows = [
@@ -636,7 +657,7 @@ def render_tag_impact_and_forensics(forensic_data: Optional[Dict[str, Any]]) -> 
                 "Mean |Δ|": r["perturbation_mean_abs"],
             }
             for r in rows
-            if r.get("adversarial_evaluated") and r.get("perturbation_linf") is not None
+            if r.get("perturbation_evaluated") and r.get("perturbation_linf") is not None
         ]
         if pert_rows:
             df_pert = pd.DataFrame(pert_rows)
@@ -678,7 +699,7 @@ def render_tag_impact_and_forensics(forensic_data: Optional[Dict[str, Any]]) -> 
                             <span class="ms-status-pill ms-status-{r['status']}">{r['status']}</span>
                         </div>
                         <div style="color:{_TEXT_MUTED};margin-top:3px;">
-                            Retention: <strong>{r['retention']:.0f}%</strong> · Lost: <strong>{r['display_lost_count']}</strong>
+                            Retention: <strong>{f"{r['retention']:.0f}%" if r['retention'] is not None else "Unavailable"}</strong> · Lost: <strong>{r['display_lost_count'] if r['display_lost_count'] is not None else "Unavailable"}</strong>
                         </div>
                     </div>
                     """,
@@ -697,7 +718,7 @@ def render_tag_impact_and_forensics(forensic_data: Optional[Dict[str, Any]]) -> 
         with det_c1:
             rgb_384 = sel_pil.convert("RGB").resize((384, 384))
             st.image(rgb_384, caption=f"Original: {sel_name}", use_container_width=True)
-            if sel_row["adversarial_evaluated"] and sel_row.get("perturbation_linf") is not None:
+            if sel_row["perturbation_evaluated"] and sel_row.get("perturbation_linf") is not None:
                 st.caption(
                     f"Actual Tensor Perturbation — L∞: `{sel_row['perturbation_linf']:.6f}` · "
                     f"L2: `{sel_row['perturbation_l2']:.4f}` · "
@@ -706,10 +727,10 @@ def render_tag_impact_and_forensics(forensic_data: Optional[Dict[str, Any]]) -> 
 
         with det_c2:
             m1, m2, m3, m4 = st.columns(4)
-            m1.metric("Tag Retention", f"{sel_row['retention']:.1f}%")
-            m2.metric("Jaccard Sim.", f"{sel_row['jaccard']:.1f}%")
-            m3.metric("Lost Tags", str(sel_row["display_lost_count"]))
-            m4.metric("New Tags", str(sel_row["display_new_count"]))
+            m1.metric("Tag Retention", f"{sel_row['retention']:.1f}%" if sel_row["retention"] is not None else "Unavailable")
+            m2.metric("Jaccard Sim.", f"{sel_row['jaccard']:.1f}%" if sel_row["jaccard"] is not None else "Unavailable")
+            m3.metric("Lost Tags", str(sel_row["display_lost_count"]) if sel_row["display_lost_count"] is not None else "Unavailable")
+            m4.metric("New Tags", str(sel_row["display_new_count"]) if sel_row["display_new_count"] is not None else "Unavailable")
 
             if summary["has_baseline_comparison"]:
                 st.markdown("**Baseline vs. Candidate Clean Tags**")
@@ -732,14 +753,14 @@ def render_tag_impact_and_forensics(forensic_data: Optional[Dict[str, Any]]) -> 
                     st.caption(f"New vs Baseline ({len(sel_row['new_vs_base'])})")
                     st.markdown(_render_tag_pills(sel_row["new_vs_base"], "ms-tag-new"), unsafe_allow_html=True)
 
-            if sel_row["adversarial_evaluated"]:
-                st.markdown("**Adversarial Comparison (Clean ↔ Perturbed)**")
+            if sel_row["perturbation_evaluated"]:
+                st.markdown("**Perturbation Comparison (Clean ↔ Perturbed)**")
                 ac1, ac2 = st.columns(2)
                 with ac1:
-                    st.caption(f"Adversarial Predictions ({len(sel_row['adv_tags'])})")
+                    st.caption(f"Perturbed Predictions ({len(sel_row['adv_tags'])})")
                     st.markdown(_render_tag_pills(sel_row["adv_tags"], "ms-tag-neutral"), unsafe_allow_html=True)
                 with ac2:
-                    st.caption(f"Adv Lost ({len(sel_row['adv_lost_tags'])}) / Injected ({len(sel_row['adv_new_tags'])})")
+                    st.caption(f"Lost ({len(sel_row['adv_lost_tags'])}) / New ({len(sel_row['adv_new_tags'])})")
                     st.markdown(
                         _render_tag_pills(sel_row["adv_lost_tags"], "ms-tag-lost")
                         + _render_tag_pills(sel_row["adv_new_tags"], "ms-tag-new"),

@@ -174,10 +174,14 @@ def evaluate_model_live(
         "clean_accuracy": float(raw_results["clean_accuracy"]),
         "fgsm_accuracy": float(raw_results["fgsm_accuracy"]),
         "pgd_accuracy": float(raw_results["pgd_accuracy"]),
-        "fgsm_attack_success_rate": float(raw_results["fgsm_attack_success_rate"]),
-        "pgd_attack_success_rate": float(raw_results["pgd_attack_success_rate"]),
-        "worst_case_attack_success_rate": float(raw_results["worst_case_attack_success_rate"]),
     }
+    for asr_key in (
+        "fgsm_attack_success_rate",
+        "pgd_attack_success_rate",
+        "worst_case_attack_success_rate",
+    ):
+        if raw_results.get(asr_key) is not None:
+            metrics[asr_key] = float(raw_results[asr_key])
 
     snapshot = EvaluationSnapshot(
         metadata=metadata,

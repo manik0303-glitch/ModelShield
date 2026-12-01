@@ -33,9 +33,13 @@ class InvestigationCopilot:
             "budget": f"{budget} evaluation actions allocated",
             "planned_evaluations": [
                 "Preflight validation: tensor dimensionality, pixel bounds, and finite output integrity",
-                "Clean baseline: non-adversarial accuracy benchmark and prediction distribution",
+                ("Clean baseline: predicted tag reference, not ground truth"
+                 if "ram" in model_name.lower() else
+                 "Clean baseline: non-adversarial accuracy benchmark and prediction distribution"),
                 "FGSM probe: single-step linear loss gradient sensitivity",
-                "Adaptive PGD escalation: multi-step iterative projection with random initialization",
+                ("Adaptive PGD escalation: iterative projection from the clean image"
+                 if "ram" in model_name.lower() else
+                 "Adaptive PGD escalation: multi-step iterative projection with random initialization"),
                 "Defense mitigation: input quantization recovery analysis",
             ],
             "capabilities": (
@@ -88,6 +92,9 @@ class InvestigationCopilot:
         config = self.run_data.get("config", {})
         detailed_samples = self.run_data.get("detailed_samples", [])
         class_metrics = self.run_data.get("class_metrics", {})
+
+        if self.run_data.get("ram_mode", False):
+            return self._answer_ram_inquiry(q, decisions, steps, assessment, detailed_samples)
 
         # Question 0: Sample-specific inquiry (e.g. "Sample 1", "Why did sample 2 fail?")
         import re
@@ -302,5 +309,69 @@ class InvestigationCopilot:
             f"- *'What attack vectors have not been tested?'*\n"
             f"- *'What limitations should I mention when presenting this result?'*\n"
             f"- *'What is the difference between attack success rate and tag preservation?'*"
+        )
+
+    def _answer_ram_inquiry(self, query, decisions, steps, assessment, samples):
+        def display(value, suffix=""):
+            return f"{value:.2f}{suffix}" if isinstance(value, (int, float)) else "Not measured"
+
+        measured = {
+            step.get("action_type"): step.get("metrics", {})
+            for step in steps if step.get("status") == "SUCCESS"
+        }
+        fgsm = measured.get("RUN_FGSM", {})
+        pgd = measured.get("ESCALATE_PGD", {})
+        defense = measured.get("TEST_DEFENSE", {})
+        baseline_tags = self.run_data.get("sample_inspection", {}).get("baseline_tags")
+
+        if "why" in query and ("pgd" in query or "escalat" in query):
+            decision = next((d for d in decisions if d.get("action") == "ESCALATE_PGD"), None)
+            return f"**PGD decision:** {decision.get('reason')}" if decision else "PGD was not selected in this run."
+        if "why" in query and ("stop" in query or "halt" in query or "end" in query):
+            return f"**Stop decision:** {decisions[-1].get('reason')}" if decisions else "No decision was recorded."
+        if "untested" in query or "not tested" in query or "what else" in query:
+            return "**Untested vectors:**\n" + "\n".join(
+                f"- {item}" for item in assessment.get("untested_vectors", [])
+            )
+        if "limitation" in query or "present" in query:
+            return "**Limitations:**\n" + "\n".join(
+                f"- {item}" for item in assessment.get("scientific_limitations", [])
+            )
+        if "defense" in query or "quantiz" in query:
+            if not defense:
+                return "Defense evaluation was not measured successfully in this run."
+            return (
+                "**Quantization: baseline-tag retention**\n"
+                f"- Clean: {display(defense.get('defense_clean_tag_pres', 0) * 100, '%') if defense.get('defense_clean_tag_pres') is not None else 'Not measured'}\n"
+                f"- FGSM: {display(defense.get('defended_fgsm_tag_pres', 0) * 100, '%') if defense.get('defended_fgsm_tag_pres') is not None else 'Not measured'}\n"
+                f"- PGD: {display(defense.get('defended_pgd_tag_pres', 0) * 100, '%') if defense.get('defended_pgd_tag_pres') is not None else 'Not measured'}\n"
+                "These are not accuracy measurements or adaptive-defense guarantees."
+            )
+        if "difference" in query or "accuracy" in query or "success rate" in query or "asr" in query:
+            return (
+                "This RAM++ investigation has no ground-truth labels, so classification accuracy and "
+                "ground-truth attack success rate are not measured. Tag preservation is the fraction "
+                "of clean predicted tags retained; tag loss is the fraction removed. These are "
+                "single-image comparisons, not proof that tags are correct."
+            )
+        if "sample" in query and samples:
+            sample = samples[0]
+            return (
+                "**RAM++ investigation image:**\n"
+                f"- Clean predicted tags: {sample.get('clean_class', 'Not recorded')}\n"
+                f"- FGSM tag preservation: {display(sample.get('fgsm_tag_preservation_percent', sample.get('fgsm_confidence')), '%')}\n"
+                f"- PGD tag preservation: {display(sample.get('pgd_tag_preservation_percent', sample.get('pgd_confidence')), '%')}\n"
+                "Predicted tags are not ground-truth labels."
+            )
+        fgsm_pres = fgsm.get("tag_preservation_rate")
+        pgd_pres = pgd.get("tag_preservation_rate")
+        findings = assessment.get("key_findings") or []
+        return (
+            "**RAM++ single-image results:**\n"
+            f"- Baseline predicted tags: {len(baseline_tags) if baseline_tags is not None else 'Not measured'}\n"
+            f"- FGSM tag preservation: {display(fgsm_pres * 100, '%') if fgsm_pres is not None else 'Not measured'}\n"
+            f"- PGD tag preservation: {display(pgd_pres * 100, '%') if pgd_pres is not None else 'Not measured'}\n"
+            + ("\n".join(f"- {finding}" for finding in findings) + "\n" if findings else "")
+            + "Baseline predictions are reference tags, not ground truth; results apply only to this image and tested settings."
         )
 

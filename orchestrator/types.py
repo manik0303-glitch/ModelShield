@@ -114,6 +114,8 @@ class FinalAssessment:
     clean_accuracy: Optional[float] = None
     worst_adversarial_accuracy: Optional[float] = None
     max_attack_success_rate: Optional[float] = None
+    worst_tag_preservation_rate: Optional[float] = None
+    max_tag_loss_rate: Optional[float] = None
     tested_attacks: List[str] = field(default_factory=list)
     tested_defenses: List[str] = field(default_factory=list)
     key_findings: List[str] = field(default_factory=list)
@@ -135,6 +137,8 @@ class FinalAssessment:
             "clean_accuracy": self.clean_accuracy,
             "worst_adversarial_accuracy": self.worst_adversarial_accuracy,
             "max_attack_success_rate": self.max_attack_success_rate,
+            "worst_tag_preservation_rate": self.worst_tag_preservation_rate,
+            "max_tag_loss_rate": self.max_tag_loss_rate,
             "tested_attacks": self.tested_attacks,
             "tested_defenses": self.tested_defenses,
             "key_findings": self.key_findings,

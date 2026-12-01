@@ -99,3 +99,20 @@ def test_unavailable_gradient_is_not_reported_as_success():
         ensemble.evaluate_attack_ensemble(
             DisconnectedModel(), torch.tensor([[0.5, 0.5, 0.5]]), torch.tensor([1])
         )
+
+
+def test_zero_clean_correct_returns_none_asr_not_zero(monkeypatch):
+    images = torch.tensor([[-2.0, -2.0], [-2.0, -2.0]])
+    labels = torch.tensor([[1, 1], [1, 1]])
+    monkeypatch.setattr(ensemble, "fgsm_attack", lambda model, images, labels, **kwargs: images)
+    monkeypatch.setattr(ensemble, "pgd_attack", lambda model, images, labels, **kwargs: images)
+
+    result = ensemble.evaluate_attack_ensemble(
+        torch.nn.Identity(), images, labels, multi_label=True, threshold=0.5
+    )
+
+    assert result["initially_correct_count"] == 0
+    assert result["clean_accuracy"] == 0.0
+    assert result["fgsm_attack_success_rate"] is None
+    assert result["pgd_attack_success_rate"] is None
+    assert result["worst_case_attack_success_rate"] is None

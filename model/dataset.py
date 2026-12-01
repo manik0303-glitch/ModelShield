@@ -10,7 +10,13 @@ from torchvision.transforms import Compose, Normalize, Resize, ToTensor
 
 
 class TaggedImageDataset(Dataset):
-    """Dataset for RAM++ image tagging using JSON annotations."""
+    """Dataset for RAM++ image tagging using JSON annotations.
+
+    Note: Any RAM++ vocabulary tag not listed for an image in the JSON file is
+    encoded as 0.0 (negative/absent). This loader checks JSON schema, image path
+    containment, and tag vocabulary membership only; it cannot independently
+    verify semantic annotation truth or exhaustiveness.
+    """
 
     def __init__(
         self,

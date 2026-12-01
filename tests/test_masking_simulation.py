@@ -22,6 +22,7 @@ from evaluation.masking_simulation import (
     _HardQuantizedPipeline,
     _measure_ordinary_gradient_stats,
     _measure_bpda_gradient_stats,
+    _run_simulation_validator,
     _safe_asr,
     run_masking_simulation,
 )
@@ -126,6 +127,23 @@ class TestGradientObscuring:
 # ---------------------------------------------------------------------------
 
 class TestBPDA:
+    def test_small_nonzero_gradient_is_not_rounded_to_zero_or_called_unavailable(self):
+        class SmallGradientModel(nn.Module):
+            def forward(self, x):
+                return x.flatten(1).mean(dim=1, keepdim=True) * 1e-8
+
+        images = torch.full((1, 1, 2, 2), 0.6)
+        stats = _measure_bpda_gradient_stats(SmallGradientModel(), images, torch.ones(1, 1), 2, multi_label=True)
+        assert 0 < stats["norm"] < 1e-6
+        assert stats["near_zero_fraction"] == 1.0
+        result = _run_simulation_validator(
+            smoke_ok=True, smoke_errors=[], ord_grad_stats={"finite": True, "norm": 0.0, "near_zero_fraction": 1.0},
+            bpda_grad_stats=stats, sim_clean_acc=100.0, eligible_count=1,
+            fgsm_asr=0.0, pgd_asr=0.0, bpda_asr=0.0, min_eligible=1,
+        )
+        checks = {check["name"]: check["passed"] for check in result["checks"]}
+        assert checks["bpda_gradient_usable"] is True
+
     def test_bpda_forward_equals_hard_quant(self):
         images, _, _ = _batch()
         levels = 8
@@ -197,6 +215,34 @@ class TestAttackConstraints:
 # ---------------------------------------------------------------------------
 
 class TestMetricConsistency:
+    def test_multilabel_detector_uses_quantized_predictions_for_eligible_images(self, monkeypatch):
+        import evaluation.masking_simulation as simulation
+
+        class TagModel(nn.Module):
+            def forward(self, x):
+                return (x.flatten(1).mean(dim=1, keepdim=True) - 0.5) * 10
+
+        captured = {}
+        def detector(**kwargs):
+            captured.update(kwargs)
+            return {"status": "INCONCLUSIVE", "signals": {}, "limitations": []}
+
+        monkeypatch.setattr(simulation, "analyze_gradient_masking", detector)
+        images = torch.tensor([[[[0.51]]], [[[0.49]]]])
+        labels = torch.zeros(2, 1)
+        result = run_masking_simulation(
+            TagModel(), images, labels, quantization_levels=2, pgd_steps=1,
+            min_eligible=1, multi_label=True, threshold=0.5,
+        )
+        assert result["measurements"]["eligible_sample_count"] == 1
+        assert "simulated_clean_accuracy" not in result["measurements"]
+        assert result["measurements"]["quantized_nonempty_tag_rate"] == 50.0
+        assert all("clean accuracy" not in check["details"].lower()
+                   for check in result["simulation_validation"]["checks"])
+        assert torch.equal(captured["images"], images[:1])
+        assert torch.equal(captured["labels"], torch.ones(1, 1, dtype=torch.long))
+        assert any("not ground-truth" in item for item in result["detector_result"]["limitations"])
+
     def test_same_denominator_all_attacks(self):
         images, labels, model = _batch(n=8)
         result = run_masking_simulation(

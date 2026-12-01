@@ -53,13 +53,200 @@ class DummyRAMModel(nn.Module):
 class TestRAMLiveEvaluation(unittest.TestCase):
     """Tests the benchmark dataset loader, perturbation engine, and evaluation pipeline."""
 
-    def test_ensure_benchmark_dataset(self):
-        images = ensure_benchmark_dataset("data/test_ram_benchmark")
-        self.assertGreaterEqual(len(images), 8)
-        name, img = images[0]
-        self.assertIsInstance(img, Image.Image)
-        self.assertEqual(img.size, (384, 384))
-        self.assertEqual(img.mode, "RGB")
+    def test_ensure_benchmark_dataset_rejects_unverified_placeholders_and_preserves_files(self):
+        from pathlib import Path
+        bench_dir = Path("data/test_ram_benchmark")
+        if bench_dir.is_dir():
+            before_sizes = {f.name: f.stat().st_size for f in bench_dir.iterdir() if f.is_file()}
+            with self.assertRaises(ValueError):
+                ensure_benchmark_dataset(bench_dir)
+            after_sizes = {f.name: f.stat().st_size for f in bench_dir.iterdir() if f.is_file()}
+            self.assertEqual(before_sizes, after_sizes)
+
+    def test_ensure_benchmark_dataset_missing_cifar_fails_without_placeholders(self):
+        import tempfile
+        import shutil
+        from pathlib import Path
+
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            target = tmp / "bench"
+            missing_cifar = tmp / "missing_cifar"
+            with self.assertRaises(FileNotFoundError) as ctx:
+                ensure_benchmark_dataset(target, cifar_dir=missing_cifar)
+            self.assertIn("CIFAR-10", str(ctx.exception))
+            self.assertFalse(target.exists())
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_ensure_benchmark_dataset_extracts_verifies_and_detects_tampering(self):
+        import hashlib
+        import pickle
+        import shutil
+        import tempfile
+        from pathlib import Path
+        import numpy as np
+        from evaluation.ram_eval import verify_benchmark_directory
+
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            cifar_dir = tmp / "cifar-10-batches-py"
+            cifar_dir.mkdir(parents=True)
+            labels = [0, 1, 2, 3, 4, 5, 6, 8]
+            data = np.zeros((len(labels), 3072), dtype=np.uint8)
+            for idx, lbl in enumerate(labels):
+                data[idx, :1024] = (lbl * 25) % 255
+                data[idx, 1024:2048] = (idx * 30) % 255
+                data[idx, 2048:] = 100
+            batch_path = cifar_dir / "data_batch_1"
+            with batch_path.open("wb") as f:
+                pickle.dump({b"data": data, b"labels": labels}, f)
+            fixture_md5 = hashlib.md5(batch_path.read_bytes()).hexdigest()
+
+            target = tmp / "bench"
+            with patch("evaluation.ram_eval.OFFICIAL_CIFAR10_DATA_BATCH_1_MD5", fixture_md5):
+                images = ensure_benchmark_dataset(target, cifar_dir=cifar_dir)
+                self.assertEqual(len(images), 8)
+                self.assertEqual(len(verify_benchmark_directory(target, cifar_dir=cifar_dir)), 8)
+                name, img = images[0]
+                self.assertIsInstance(img, Image.Image)
+                self.assertEqual(img.size, (384, 384))
+                self.assertEqual(img.mode, "RGB")
+
+                # Re-loading with the verified batch succeeds
+                images2 = ensure_benchmark_dataset(target, cifar_dir=cifar_dir)
+                self.assertEqual(len(images2), 8)
+
+                # Tampering with an image invalidates verification and preserves files
+                tampered_file = target / "01_airplane.png"
+                Image.new("RGB", (384, 384), color=(1, 2, 3)).save(tampered_file)
+                tampered_bytes = tampered_file.read_bytes()
+                self.assertEqual(verify_benchmark_directory(target, cifar_dir=cifar_dir), set())
+                with self.assertRaises(ValueError):
+                    ensure_benchmark_dataset(target, cifar_dir=cifar_dir)
+                self.assertEqual(tampered_file.read_bytes(), tampered_bytes)
+
+            # Without the verified CIFAR-10 batch, manifest alone is never trusted
+            shutil.rmtree(cifar_dir)
+            self.assertEqual(verify_benchmark_directory(target, cifar_dir=cifar_dir), set())
+            with self.assertRaises(ValueError):
+                ensure_benchmark_dataset(target, cifar_dir=cifar_dir)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_verify_benchmark_directory_rejects_forged_self_consistent_manifest(self):
+        import hashlib
+        import json
+        import pickle
+        import shutil
+        import tempfile
+        from pathlib import Path
+        import numpy as np
+        from evaluation.ram_eval import (
+            BENCHMARK_MANIFEST_FILENAME,
+            BENCHMARK_SOURCE_ID,
+            BENCHMARK_SPECS,
+            verify_benchmark_directory,
+        )
+
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            cifar_dir = tmp / "cifar-10-batches-py"
+            cifar_dir.mkdir(parents=True)
+            labels = [0, 1, 2, 3, 4, 5, 6, 8]
+            data = np.zeros((len(labels), 3072), dtype=np.uint8)
+            batch_path = cifar_dir / "data_batch_1"
+            with batch_path.open("wb") as f:
+                pickle.dump({b"data": data, b"labels": labels}, f)
+            fixture_md5 = hashlib.md5(batch_path.read_bytes()).hexdigest()
+
+            # Build forged directory with arbitrary PNGs + self-consistent SHA-256 manifest
+            forged_dir = tmp / "forged_bench"
+            forged_dir.mkdir(parents=True)
+            forged_images_meta = {}
+            for idx, (filename, class_id, class_name) in enumerate(BENCHMARK_SPECS):
+                fpath = forged_dir / filename
+                Image.new("RGB", (384, 384), color=(10 + idx, 20, 30)).save(fpath, "PNG")
+                forged_images_meta[filename] = {
+                    "cifar_class_id": class_id,
+                    "cifar_class_name": class_name,
+                    "cifar_index": idx,
+                    "sha256": hashlib.sha256(fpath.read_bytes()).hexdigest(),
+                }
+            forged_manifest = {
+                "source": BENCHMARK_SOURCE_ID,
+                "verified_cifar10": True,
+                "images": forged_images_meta,
+            }
+            (forged_dir / BENCHMARK_MANIFEST_FILENAME).write_text(
+                json.dumps(forged_manifest), encoding="utf-8"
+            )
+            before_bytes = (forged_dir / "01_airplane.png").read_bytes()
+
+            with patch("evaluation.ram_eval.OFFICIAL_CIFAR10_DATA_BATCH_1_MD5", fixture_md5):
+                self.assertEqual(verify_benchmark_directory(forged_dir, cifar_dir=cifar_dir), set())
+                with self.assertRaises(ValueError):
+                    ensure_benchmark_dataset(forged_dir, cifar_dir=cifar_dir)
+                self.assertEqual((forged_dir / "01_airplane.png").read_bytes(), before_bytes)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_corrupt_cifar_batch_rejected_before_unpickling(self):
+        import shutil
+        import tempfile
+        from pathlib import Path
+        from evaluation.ram_eval import verify_benchmark_directory
+
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            cifar_dir = tmp / "cifar-10-batches-py"
+            cifar_dir.mkdir(parents=True)
+            # Corrupt / non-pickle bytes that would fail pickle.load if unpickling were attempted
+            (cifar_dir / "data_batch_1").write_bytes(b"corrupt-not-a-pickle")
+
+            target = tmp / "bench"
+            with patch("pickle.load", side_effect=AssertionError("pickle.load must not be called on corrupt batch")):
+                self.assertEqual(verify_benchmark_directory(target, cifar_dir=cifar_dir), set())
+                with self.assertRaises(ValueError) as ctx:
+                    ensure_benchmark_dataset(target, cifar_dir=cifar_dir)
+                self.assertIn("checksum", str(ctx.exception).lower())
+            self.assertFalse(target.exists())
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    @patch("ram.inference.inference_ram")
+    def test_gt_quality_unavailable_without_verified_filenames(self, mock_inference):
+        mock_inference.return_value = ("airplane | sky", "")
+        model = DummyRAMModel()
+        preprocess = lambda img: torch.zeros(3, 384, 384)
+        dataset = [("01_airplane.png", Image.new("RGB", (384, 384)))]
+
+        snap_unverified, raw_unverified = evaluate_ram_model_live(
+            model=model,
+            preprocess=preprocess,
+            model_name="TestRAM",
+            dataset_images=dataset,
+            dataset_name="RAM++ Benchmark Suite",
+            device=torch.device("cpu"),
+            num_latency_repetitions=1,
+        )
+        self.assertFalse(snap_unverified.metadata.extra["has_ground_truth"])
+        self.assertEqual(raw_unverified["gt_quality"]["aggregate"]["n_images_with_gt"], 0)
+        self.assertNotIn("subject_recall_rate", snap_unverified.metrics)
+
+        snap_verified, raw_verified = evaluate_ram_model_live(
+            model=model,
+            preprocess=preprocess,
+            model_name="TestRAM",
+            dataset_images=dataset,
+            dataset_name="RAM++ Benchmark Suite",
+            device=torch.device("cpu"),
+            num_latency_repetitions=1,
+            verified_gt_filenames={"01_airplane.png"},
+        )
+        self.assertTrue(snap_verified.metadata.extra["has_ground_truth"])
+        self.assertIn("subject_recall_rate", snap_verified.metrics)
+        self.assertIn("class_synonym_match_recall", snap_verified.metrics)
 
     def test_perturb_image_tensor_budget(self):
         tensor = torch.full((1, 3, 384, 384), 0.5)
@@ -71,6 +258,15 @@ class TestRAMLiveEvaluation(unittest.TestCase):
         self.assertTrue(torch.all(adv <= 1.0))
         max_diff = torch.max(torch.abs(adv - tensor)).item()
         self.assertLessEqual(max_diff, eps + 1e-5)
+
+    def test_noise_is_reproducible_without_resetting_global_random_state(self):
+        tensor = torch.full((1, 3, 8, 8), 0.5)
+        torch.manual_seed(17)
+        state = torch.random.get_rng_state().clone()
+        first = perturb_image_tensor(tensor, seed=100)
+        self.assertTrue(torch.equal(state, torch.random.get_rng_state()))
+        self.assertTrue(torch.equal(first, perturb_image_tensor(tensor, seed=100)))
+        self.assertFalse(torch.equal(first, perturb_image_tensor(tensor, seed=101)))
 
     def test_load_dataset_images_zip(self):
         # Create an in-memory zip with 2 PNG images
@@ -86,6 +282,20 @@ class TestRAMLiveEvaluation(unittest.TestCase):
         images, label = load_dataset_images("zip", uploaded_zip=zip_buf, max_samples=2)
         self.assertEqual(len(images), 2)
         self.assertIn("Uploaded ZIP", label)
+
+    def test_default_images_use_ram_directory_without_cifar(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            Image.new("RGB", (4, 4), "red").save(Path(tmp) / "photo.png")
+            with patch("evaluation.ram_eval.DEFAULT_RAM_IMAGE_DIR", Path(tmp)), patch(
+                "evaluation.ram_eval.ensure_benchmark_dataset",
+                side_effect=AssertionError("CIFAR benchmark must not be loaded"),
+            ):
+                images, label = load_dataset_images()
+        self.assertEqual(len(images), 1)
+        self.assertEqual(images[0][0], "photo.png")
+        self.assertIn("Directory", label)
 
     def test_validate_ram_state_dict(self):
         # Valid RAM++ state dict mock
@@ -139,8 +349,14 @@ class TestRAMLiveEvaluation(unittest.TestCase):
         self.assertIn("new_tags_per_image", m)
         self.assertIn("semantic_consistency", m)
         self.assertIn("mean_latency_ms", m)
+        self.assertEqual(
+            m["mean_latency_ms"],
+            round(sum(raw["latencies_ms"]) / len(raw["latencies_ms"]), 2),
+        )
+        self.assertEqual(m["median_latency_ms"], round(raw["median_latency_ms"], 2))
 
         self.assertEqual(snapshot.trust_flag["status"], "PASS")
+        self.assertEqual(snapshot.gradient_masking["status"], "NOT_RUN")
 
     @patch("ram.inference.inference_ram")
     def test_run_live_ram_regression_pipeline(self, mock_inference):
@@ -164,9 +380,98 @@ class TestRAMLiveEvaluation(unittest.TestCase):
                 device=torch.device("cpu"),
             )
 
-        self.assertEqual(gate_res.verdict, GateVerdict.PASS)
+        self.assertEqual(gate_res.verdict, GateVerdict.WARN)
+        self.assertTrue(any("not run" in warning for warning in gate_res.warnings))
         self.assertIn("mean_jaccard_similarity", gate_res.metric_deltas)
         self.assertIn("tag_agreement_rate", gate_res.metric_deltas)
+        self.assertEqual(c_snap.metadata.extra["perturbation_method"], "seeded_random_sign_noise_v1")
+        self.assertFalse(c_snap.metadata.extra["adversarial_evaluated"])
+        self.assertTrue(any("not an adversarial attack" in warning for warning in gate_res.warnings))
+
+    @patch("ram.inference.inference_ram")
+    def test_saved_snapshot_rejects_changed_images_and_legacy_provenance(self, mock_inference):
+        mock_inference.return_value = ("cat | animal", "")
+        model = DummyRAMModel()
+        original = [("same.png", Image.new("RGB", (4, 4), "red"))]
+        changed = [("same.png", Image.new("RGB", (4, 4), "blue"))]
+        baseline, _ = evaluate_ram_model_live(
+            model, None, "Baseline", original, dataset_name="Same", device=torch.device("cpu")
+        )
+        _, candidate, result = run_live_ram_regression_pipeline(
+            model, model, dataset_images=changed, dataset_name="Same",
+            existing_baseline_snapshot=baseline, device=torch.device("cpu")
+        )
+        self.assertNotEqual(baseline.metadata.extra["dataset_sha256"], candidate.metadata.extra["dataset_sha256"])
+        self.assertEqual(result.verdict, GateVerdict.FAIL)
+        self.assertTrue(any("Dataset content fingerprint" in failure for failure in result.failures))
+
+        baseline.metadata.extra.pop("dataset_sha256")
+        _, _, result = run_live_ram_regression_pipeline(
+            model, model, dataset_images=original, dataset_name="Same",
+            existing_baseline_snapshot=baseline, device=torch.device("cpu")
+        )
+        self.assertEqual(result.verdict, GateVerdict.FAIL)
+        self.assertTrue(any("fingerprint" in failure.lower() for failure in result.failures))
+
+    @patch("ram.inference.inference_ram")
+    def test_empty_tag_sets_do_not_report_perfect_stability(self, mock_inference):
+        mock_inference.return_value = ("", "")
+        snapshot, raw = evaluate_ram_model_live(
+            DummyRAMModel(), None, "Empty", [("empty.png", Image.new("RGB", (8, 8)))],
+            device=torch.device("cpu"),
+        )
+        self.assertNotIn("mean_jaccard_similarity", snapshot.metrics)
+        self.assertNotIn("mean_tag_retention_rate", snapshot.metrics)
+        self.assertNotIn("tag_agreement_rate", snapshot.metrics)
+        self.assertIsNone(raw["per_image"][0]["retention"])
+        self.assertEqual(snapshot.metadata.extra["retention_sample_count"], 0)
+        ok, _, _ = validate_snapshot_integrity(snapshot, "Candidate")
+        self.assertFalse(ok)
+
+    @patch("ram.inference.inference_ram")
+    def test_clean_only_cannot_pass_as_robustness_and_has_no_forensic_fake(self, mock_inference):
+        from evaluation.ram_gate_visuals import compute_forensic_gallery_summary
+        from evaluation.regression_gate import evaluate_regression_gate
+
+        mock_inference.return_value = ("cat", "")
+        images = [("one.png", Image.new("RGB", (8, 8)))]
+        snapshot, raw = evaluate_ram_model_live(
+            DummyRAMModel(), None, "Clean", images,
+            evaluate_adversarial=False, device=torch.device("cpu")
+        )
+        self.assertFalse(snapshot.metadata.extra["perturbation_evaluated"])
+        self.assertNotIn("mean_jaccard_similarity", snapshot.metrics)
+        self.assertIsNone(raw["per_image"][0]["adv_tags"])
+        self.assertNotIn("Perturbation budget", snapshot.raw_checks)
+        self.assertEqual(evaluate_regression_gate(snapshot, snapshot).verdict, GateVerdict.FAIL)
+        gallery = compute_forensic_gallery_summary({"images": images, "candidate_per_image": raw["per_image"]})
+        self.assertIsNone(gallery["avg_jaccard"])
+        self.assertIsNone(gallery["avg_retention"])
+        self.assertEqual(gallery["rows"][0]["status"], "NOT_RUN")
+        self.assertEqual(gallery["images_with_regressions"], 0)
+
+    @patch("ram.inference.inference_ram")
+    def test_trust_checks_include_every_perturbed_image(self, mock_inference):
+        mock_inference.return_value = ("cat", "")
+        images = [("one.png", Image.new("RGB", (8, 8))), ("two.png", Image.new("RGB", (8, 8)))]
+        with patch("evaluation.ram_eval.check_perturbation_budget", side_effect=[
+            {"passed": True}, {"passed": False}
+        ]) as budget_check:
+            snapshot, _ = evaluate_ram_model_live(
+                DummyRAMModel(), None, "Test", images, device=torch.device("cpu")
+            )
+        self.assertEqual(budget_check.call_count, 2)
+        self.assertFalse(snapshot.raw_checks["Perturbation budget"]["passed"])
+        self.assertEqual(snapshot.trust_flag["status"], "FAIL")
+
+    @patch("ram.inference.inference_ram")
+    def test_invalid_noisy_inference_is_not_treated_as_empty_tags(self, mock_inference):
+        mock_inference.side_effect = [("cat", ""), (None, "")]
+        with self.assertRaisesRegex(TypeError, "invalid noisy-image tags"):
+            evaluate_ram_model_live(
+                DummyRAMModel(), None, "Test", [("one.png", Image.new("RGB", (8, 8)))],
+                device=torch.device("cpu")
+            )
 
     def test_load_dataset_images_directory_and_aliases(self):
         import tempfile
@@ -290,7 +595,8 @@ class TestRAMLiveEvaluation(unittest.TestCase):
         )
 
         res = evaluate_regression_gate(base, cand)
-        self.assertEqual(res.verdict, GateVerdict.PASS)
+        self.assertEqual(res.verdict, GateVerdict.WARN)
+        self.assertTrue(any("Baseline snapshot lacks model-output provenance" in w for w in res.warnings))
         self.assertFalse(any("Task type mismatch" in f for f in res.failures))
 
     @patch("ram.inference.inference_ram")
@@ -392,8 +698,8 @@ class TestRAMLiveEvaluation(unittest.TestCase):
         self.assertEqual(m["semantic_consistency"], 50.0)
 
     @patch("ram.inference.inference_ram")
-    def test_self_consistency_regression_gate_zero_regressions_clean_pass(self, mock_inference):
-        """Asserts that running regression gate on identical models yields PASS and 0.0 deltas."""
+    def test_self_consistency_regression_gate_warns_on_untested_masking(self, mock_inference):
+        """Identical models have zero deltas but cannot pass an unrun diagnostic."""
         mock_inference.return_value = ("boat | sea | water | sky", "")
 
         base_model = DummyRAMModel()
@@ -412,9 +718,9 @@ class TestRAMLiveEvaluation(unittest.TestCase):
                 device=torch.device("cpu"),
             )
 
-        self.assertEqual(gate_res.verdict, GateVerdict.PASS)
+        self.assertEqual(gate_res.verdict, GateVerdict.WARN)
         self.assertEqual(len(gate_res.failures), 0)
-        self.assertEqual(len(gate_res.warnings), 0)
+        self.assertTrue(any("not run" in warning for warning in gate_res.warnings))
 
         # Verify every metric delta is exactly 0.0
         for metric_name in [

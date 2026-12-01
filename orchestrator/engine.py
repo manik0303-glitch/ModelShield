@@ -410,6 +410,7 @@ class RedTeamOrchestrator:
                 trust_flags_by_action=self.trust_flags_by_action,
                 remaining_budget=self.remaining_budget,
                 anomalies_detected=self.anomalies_detected,
+                ram_mode=self.ram_mode,
             )
             self.decision_history.append(decision)
 
@@ -716,10 +717,10 @@ class RedTeamOrchestrator:
         rows: Dict[str, Dict[str, Any]] = {}
         for t in order[:20]:
             i = self._tag_index[t]
-            row: Dict[str, Any] = {"clean_acc": round(float(clean[i]) * 100.0, 2), "clean_active": True}
+            row: Dict[str, Any] = {"clean_score_percent": round(float(clean[i]) * 100.0, 2), "clean_active": True}
             for stage, prefix in stage_keys:
                 if stage in self._stage_scores:
-                    row[f"{prefix}_acc"] = round(float(self._stage_scores[stage][i]) * 100.0, 2)
+                    row[f"{prefix}_score_percent"] = round(float(self._stage_scores[stage][i]) * 100.0, 2)
                     row[f"{prefix}_active"] = t in set(self._stage_tags[stage])
             rows[t] = row
         self.class_metrics = rows
@@ -776,22 +777,22 @@ class RedTeamOrchestrator:
 
         clean_px = to_pixel_space(self.images[0].detach().cpu())
         s: Dict[str, Any] = {
-            "sample_id": 1, "true_label": 0, "true_class": "investigation_image",
-            "clean_pred": 0, "clean_class": _format_tags([r["class"] for r in top5], max_n=5),
+            "sample_id": 1, "true_label": None, "true_class": None,
+            "clean_pred": None, "clean_class": _format_tags([r["class"] for r in top5], max_n=5),
             "clean_tag_count": tag_count,
-            "clean_confidence": top5[0]["prob"] if top5 else 0.0,
+            "clean_confidence": top5[0]["prob"] if top5 else None,
             "clean_top5": top5,
             "clean_img_b64": tensor_to_base64_png(clean_px, size=(160, 160), smooth=True),
             "feature_meta": {},
-            "fgsm_pred": None, "fgsm_class": None, "fgsm_confidence": 0.0, "fgsm_top5": [],
-            "fgsm_l_inf": 0.0, "fgsm_img_b64": "", "fgsm_feature_b64": "", "fgsm_heatmap_b64": "", "fgsm_diff_matrix": [],
-            "pgd_pred": None, "pgd_class": None, "pgd_confidence": 0.0, "pgd_top5": [],
-            "pgd_l_inf": 0.0, "pgd_img_b64": "", "pgd_feature_b64": "", "feature_distortion_b64": "",
+            "fgsm_pred": None, "fgsm_class": None, "fgsm_tag_preservation_percent": None, "fgsm_top5": [],
+            "fgsm_l_inf": None, "fgsm_img_b64": "", "fgsm_feature_b64": "", "fgsm_heatmap_b64": "", "fgsm_diff_matrix": [],
+            "pgd_pred": None, "pgd_class": None, "pgd_tag_preservation_percent": None, "pgd_top5": [],
+            "pgd_l_inf": None, "pgd_img_b64": "", "pgd_feature_b64": "", "feature_distortion_b64": "",
             "pgd_heatmap_b64": "", "pgd_diff_matrix": [],
-            "fooled": False,
+            "fooled": None,
             "trajectory": [{
                 "stage": "Clean Baseline", "step": 0, "pred": _format_tags(active, 5),
-                "confidence": 100.0, "true_class_prob": 100.0, "tags_kept": tag_count, "tags_total": tag_count,
+                "tag_preservation_percent": 100.0 if tag_count else None, "tags_kept": tag_count, "tags_total": tag_count,
                 "mean_baseline_score": round(float(sum(ref[self._tag_index[t]] for t in active if t in self._tag_index))
                                              / max(1, tag_count) * 100.0, 2),
             }],
@@ -818,9 +819,6 @@ class RedTeamOrchestrator:
                 "total_samples": 1,
                 "inference_ms": ev.get("inference_ms"),
                 "baseline_max_score_diff": max_diff,
-                # Policy-compatibility alias: baseline tags measured against themselves.
-                # This is definitional (100%), NOT a measured classification accuracy.
-                "clean_accuracy": 100.0,
             },
             trust_checks=trust_checks, trust_flag=trust_flag,
             execution_time_seconds=time.time() - step_start,
@@ -900,11 +898,10 @@ class RedTeamOrchestrator:
             clean_px = pixel_clean[0]
             adv_px0 = adv_px[0]
             top = self._top_scored(adv_tags, ev["scores_tensor"], 5)
-            s[f"{kind}_pred"] = 0
             s[f"{kind}_class"] = _format_tags([r["class"] for r in top], 5) if top else "(no tags)"
             s[f"{kind}_tag_count"] = len(adv_tags)
             s[f"{kind}_tags_kept"], s[f"{kind}_tags_lost"], s[f"{kind}_tags_new"] = kept, disap, intro
-            s[f"{kind}_confidence"] = round(pres * 100.0, 2)       # tag preservation %
+            s[f"{kind}_tag_preservation_percent"] = round(pres * 100.0, 2)
             s[f"{kind}_top5"] = top
             s[f"{kind}_l_inf"] = round(float(budget_check.get("max_perturbation", 0.0)), 5)
             s[f"{kind}_img_b64"] = tensor_to_base64_png(adv_px0, size=(160, 160), smooth=True)
@@ -915,7 +912,7 @@ class RedTeamOrchestrator:
             s["trajectory"].append({
                 "stage": "FGSM 1-Step" if kind == "fgsm" else f"PGD-{self.pgd_steps} Final",
                 "step": steps, "pred": _format_tags([r["class"] for r in top], 5) if top else "(no tags)",
-                "confidence": round(pres * 100.0, 2), "true_class_prob": round(pres * 100.0, 2),
+                "tag_preservation_percent": round(pres * 100.0, 2),
                 "tags_kept": kept, "tags_total": n_base,
                 "mean_baseline_score": round(float(sum(ev["scores_tensor"][self._tag_index[t]] for t in self.baseline_tags
                                                        if t in self._tag_index)) / max(1, n_base) * 100.0, 2),
@@ -937,9 +934,7 @@ class RedTeamOrchestrator:
             "mean_score_delta_active": outcome["mean_score_delta_active"],
             "worst_suppressed_tag": outcome["worst_suppressed_tag"],
             "worst_score_drop": outcome["worst_score_drop"],
-            # policy-compatibility aliases (tag semantics, see README of this module)
-            "attack_success_rate": asr,                       # % of baseline tags lost
-            "adversarial_accuracy": round(pres * 100.0, 2),   # tag preservation %
+            "tag_loss_rate": asr,
             "epsilon": eps,
             "max_perturbation": budget_check.get("max_perturbation", 0.0),
             "attack_loss_start": atk["loss_trace"][0], "attack_loss_end": atk["loss_trace"][-1],
@@ -1001,13 +996,11 @@ class RedTeamOrchestrator:
         metrics: Dict[str, Any] = {"defense_name": f"Input Quantization ({levels} levels, raw-pixel space)"}
         if pres["clean"] is not None:
             metrics["defense_clean_tag_pres"] = pres["clean"]
-            metrics["defense_clean_accuracy"] = round(pres["clean"] * 100.0, 2)
         for name, raw in (("fgsm", raw_fgsm), ("pgd", raw_pgd)):
             if pres[name] is None:
                 continue
             metrics[f"defended_{name}_tag_pres"] = pres[name]
-            metrics[f"defended_{name}_accuracy"] = round(pres[name] * 100.0, 2)
-            metrics[f"defended_{name}_asr"] = round((1.0 - pres[name]) * 100.0, 2)
+            metrics[f"defended_{name}_tag_loss_rate"] = round((1.0 - pres[name]) * 100.0, 2)
             if raw is not None:
                 metrics[f"{name}_recovery_gain"] = pres[name] - raw
 
@@ -1018,15 +1011,12 @@ class RedTeamOrchestrator:
             top = self._top_scored(tags, self._stage_scores[shown], 5)
             main = pres["pgd"] if pres["pgd"] is not None else (pres["fgsm"] if pres["fgsm"] is not None else pres["clean"])
             gain = metrics.get("pgd_recovery_gain", metrics.get("fgsm_recovery_gain"))
-            s["defended_pred"] = 0
             s["defended_class"] = _format_tags([r["class"] for r in top], 5) if top else "(no tags)"
             s["recovered"] = bool(gain is not None and gain > 0.0)
-            s["defended_confidence"] = round(main * 100.0, 2)
-            s["defended_true_prob"] = round((pres["clean"] if pres["clean"] is not None else main) * 100.0, 2)
+            s["defended_tag_preservation_percent"] = round(main * 100.0, 2)
             s["trajectory"].append({
                 "stage": f"Defended (Quant-{levels})", "step": self.pgd_steps + 1,
-                "pred": s["defended_class"], "confidence": round(main * 100.0, 2),
-                "true_class_prob": round(main * 100.0, 2),
+                "pred": s["defended_class"], "tag_preservation_percent": round(main * 100.0, 2),
                 "tags_kept": int(round(main * n_base)), "tags_total": n_base,
             })
         self._rebuild_tag_views()
@@ -1422,28 +1412,27 @@ class RedTeamOrchestrator:
         defense_metrics = pick("TEST_DEFENSE")
 
         if self.ram_mode:
-            # Primary metric: tag preservation. clean_accuracy is the definitional 100% reference
-            # (baseline tags vs themselves); the baseline tag COUNT is reported separately.
-            clean_acc = 100.0 if baseline_metrics else None
+            clean_acc = None
             fgsm_pres = fgsm_metrics.get("tag_preservation_rate")
             pgd_pres = pgd_metrics.get("tag_preservation_rate")
             fgsm_acc = round(fgsm_pres * 100.0, 2) if fgsm_pres is not None else None
             pgd_acc = round(pgd_pres * 100.0, 2) if pgd_pres is not None else None
-            fgsm_asr = fgsm_metrics.get("attack_success_rate", 0.0)
-            pgd_asr = pgd_metrics.get("attack_success_rate", 0.0)
+            fgsm_asr = fgsm_metrics.get("tag_loss_rate")
+            pgd_asr = pgd_metrics.get("tag_loss_rate")
         else:
             clean_acc = baseline_metrics.get("clean_accuracy")
             fgsm_acc = fgsm_metrics.get("adversarial_accuracy")
             pgd_acc = pgd_metrics.get("adversarial_accuracy")
-            fgsm_asr = fgsm_metrics.get("attack_success_rate", 0.0)
-            pgd_asr = pgd_metrics.get("attack_success_rate", 0.0)
+            fgsm_asr = fgsm_metrics.get("attack_success_rate")
+            pgd_asr = pgd_metrics.get("attack_success_rate")
 
         worst_adv_acc = None
         adv_accuracies = [acc for acc in [fgsm_acc, pgd_acc] if acc is not None]
         if adv_accuracies:
             worst_adv_acc = min(adv_accuracies)
 
-        max_asr = max(fgsm_asr, pgd_asr) if (fgsm_metrics or pgd_metrics) else None
+        measured_asrs = [value for value in (fgsm_asr, pgd_asr) if value is not None]
+        max_asr = max(measured_asrs) if measured_asrs else None
 
         tested_attacks = []
         if "RUN_FGSM" in self.completed_actions:
@@ -1465,9 +1454,9 @@ class RedTeamOrchestrator:
             if baseline_metrics:
                 key_findings.append(f"RAM++ baseline established: {int(baseline_metrics.get('tag_count', 0))} active tags detected on the investigation image.")
             if fgsm_acc is not None:
-                key_findings.append(f"FGSM single-step attack: tag preservation rate {fgsm_acc:.1f}% (ASR: {fgsm_asr:.1f}%).")
+                key_findings.append(f"FGSM single-step attack: tag preservation rate {fgsm_acc:.1f}% (baseline tags lost: {fgsm_asr:.1f}%).")
             if pgd_acc is not None:
-                key_findings.append(f"PGD-{self.pgd_steps} iterative attack: tag preservation rate {pgd_acc:.1f}% (ASR: {pgd_asr:.1f}%).")
+                key_findings.append(f"PGD-{self.pgd_steps} iterative attack: tag preservation rate {pgd_acc:.1f}% (baseline tags lost: {pgd_asr:.1f}%).")
             if defense_metrics:
                 parts = []
                 for nm in ("fgsm", "pgd"):
@@ -1502,7 +1491,7 @@ class RedTeamOrchestrator:
             overall_status = "CRITICAL_VULNERABILITY"
             if self.ram_mode:
                 overall_summary = (
-                    f"High tag suppression susceptibility detected. Peak Attack Success Rate: {max_asr:.2f}%. "
+                    f"High tag suppression susceptibility detected. Peak baseline-tag loss: {max_asr:.2f}%. "
                     f"Tag preservation dropped to {worst_adv_acc:.1f}%."
                 )
             else:
@@ -1512,7 +1501,11 @@ class RedTeamOrchestrator:
                 )
         elif max_asr is not None and max_asr >= 15.0:
             overall_status = "MODERATE_VULNERABILITY"
-            overall_summary = f"Moderate vulnerability observed under Linf perturbation. Peak Attack Success Rate: {max_asr:.2f}%."
+            overall_summary = (
+                f"Moderate tag suppression observed on this image; peak baseline-tag loss: {max_asr:.2f}%."
+                if self.ram_mode else
+                f"Moderate vulnerability observed under Linf perturbation. Peak Attack Success Rate: {max_asr:.2f}%."
+            )
         elif clean_acc is not None and not self.ram_mode and clean_acc < 50.0:
             overall_status = "INCONCLUSIVE"
             overall_summary = "Clean baseline accuracy is below 50%, indicating a possible model configuration issue."
@@ -1583,7 +1576,7 @@ class RedTeamOrchestrator:
                     "unlocked": True,
                     "badge": "BASELINE LOCKED",
                     "summary": f"RAM++ detected {tag_n} semantic tags on the investigation image.",
-                    "intel": "Baseline tag profile is the ground truth for all adversarial comparisons. Tag preservation rate measures how many baseline tags survive an attack.",
+                    "intel": "Baseline predictions are the reference, not ground truth. Tag preservation measures how many predicted baseline tags survive an attack.",
                 })
             else:
                 self.discoveries.append({
@@ -1632,8 +1625,10 @@ class RedTeamOrchestrator:
             overall_status=overall_status,
             overall_summary=overall_summary,
             clean_accuracy=clean_acc,
-            worst_adversarial_accuracy=worst_adv_acc,
-            max_attack_success_rate=max_asr,
+            worst_adversarial_accuracy=None if self.ram_mode else worst_adv_acc,
+            max_attack_success_rate=None if self.ram_mode else max_asr,
+            worst_tag_preservation_rate=worst_adv_acc if self.ram_mode else None,
+            max_tag_loss_rate=max_asr if self.ram_mode else None,
             tested_attacks=tested_attacks,
             tested_defenses=tested_defenses,
             key_findings=key_findings,

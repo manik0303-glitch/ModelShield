@@ -216,11 +216,8 @@ class TestAdversarialCrossModelComparison(unittest.TestCase):
 
         print("  ✅ Scenario 2 PASS: Degraded candidate → clearly negative Δ for Jaccard and retention")
 
-    def test_adv_disabled_all_metrics_equal(self):
-        """
-        SANITY CHECK: With evaluate_adversarial=False, robustness metrics both default
-        to 100%; deltas are all 0 regardless of adversarial response quality.
-        """
+    def test_adv_disabled_omits_unmeasured_metrics(self):
+        """Clean-only runs must not fabricate perturbation-stability scores."""
         from evaluation.ram_eval import evaluate_ram_model_live
 
         base_inf = _build_inference_module(CLEAN_TAGS, ADV_TAGS_ROBUST)
@@ -250,12 +247,8 @@ class TestAdversarialCrossModelComparison(unittest.TestCase):
             )
 
         for metric in ("mean_jaccard_similarity", "mean_tag_retention_rate", "tag_agreement_rate"):
-            self.assertAlmostEqual(base_snap.metrics[metric], 100.0, delta=0.1,
-                                   msg=f"adversarial=False: {metric} must default to 100")
-            self.assertAlmostEqual(cand_snap.metrics[metric], 100.0, delta=0.1,
-                                   msg=f"adversarial=False: {metric} must default to 100 (even degraded)")
-
-        print("  ✅ Sanity check PASS: adversarial=False → both models report 100% robustness metrics")
+            self.assertNotIn(metric, base_snap.metrics)
+            self.assertNotIn(metric, cand_snap.metrics)
 
 
 # ---------------------------------------------------------------------------

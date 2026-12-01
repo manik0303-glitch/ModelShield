@@ -17,7 +17,6 @@ from model.ram_adapter import (
     preprocess_pil,
     get_baseline,
     new_investigation_id,
-    MODEL_METADATA,
 )
 
 if st.session_state.get("ms_mission_mode") != "📜 Replay Audit":
@@ -65,7 +64,7 @@ if st.session_state.get("ms_mission_mode") != "📜 Replay Audit":
                         "pixel_tensor": pixel_tensor,
                         "filename": uploaded.name,
                         "ram_baseline": baseline,
-                        "model_meta": MODEL_METADATA,
+                        "model_meta": getattr(model, "model_metadata", {}),
                     }
 
                 except Exception as error:

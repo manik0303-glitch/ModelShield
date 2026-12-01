@@ -17,6 +17,54 @@ from orchestrator.types import (
 )
 
 
+def test_ram_mission_persists_tag_metrics_without_fake_accuracy(tmp_path):
+    import json
+    from model.ram_adapter import normalize_pixels, get_baseline
+
+    class TinyTagModel(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.visual_encoder = nn.Identity()
+            self.tag_list = ["tag"]
+
+        def generate_tag(self, image, return_scores=False):
+            scores = torch.sigmoid(self.visual_encoder(image).mean(dim=(1, 2, 3)).unsqueeze(1) + 2)
+            tags = ["tag" if score > 0.5 else "" for score in scores.detach().flatten()]
+            return (tags, [""], scores) if return_scores else (tags, [""])
+
+    model = TinyTagModel().eval()
+    pixels = torch.full((1, 3, 384, 384), 0.5)
+    images = normalize_pixels(pixels)
+    baseline = get_baseline(images, model, torch.device("cpu"))
+    runner = RedTeamOrchestrator(
+        model=model, device=torch.device("cpu"), images=images,
+        labels=baseline["scores_tensor"], ram_mode=True,
+        tag_list=baseline["tag_list"], baseline_tags=baseline["tags"],
+        baseline_scores=baseline["scores_tensor"], max_budget=5,
+        config={"attacks": {"pgd": {"steps": 1}}},
+        results_dir=str(tmp_path),
+    )
+    assessment = runner.run()
+    saved = json.loads((tmp_path / f"{runner.run_id}.json").read_text(encoding="utf-8"))
+    assert assessment.clean_accuracy is None
+    assert assessment.worst_adversarial_accuracy is None
+    assert assessment.max_attack_success_rate is None
+    assert assessment.worst_tag_preservation_rate is not None
+    assert saved["step_history"][1]["metrics"].get("clean_accuracy") is None
+    assert "attack_success_rate" not in saved["step_history"][2]["metrics"]
+    assert "tag_loss_rate" in saved["step_history"][2]["metrics"]
+    assert saved["detailed_samples"][0]["true_label"] is None
+    assert "true_class_prob" not in saved["detailed_samples"][0]["trajectory"][0]
+    assert "clean_acc" not in saved["class_metrics"]["tag"]
+    assert "checkpoint provenance is not independently verified" in (
+        saved["preflight_result"]["checks"]["model_provenance"]["message"]
+    )
+    assert all("clean_accuracy" not in d["supporting_evidence"] for d in saved["decisions"])
+    answer = InvestigationCopilot(saved).answer_inquiry("What is the attack success rate?")
+    assert "not measured" in answer
+    assert "not ground-truth" in InvestigationCopilot(saved).answer_inquiry("Explain the sample")
+
+
 class SimpleTestModel(nn.Module):
     """Lightweight 2-layer ConvNet for fast, deterministic unit testing."""
     def __init__(self):

@@ -8,6 +8,11 @@ from attacks.loss_utils import InputGradientUnavailableError
 from attacks.pgd import pgd_attack
 
 
+def _require_finite(value: torch.Tensor, description: str) -> None:
+    if not torch.isfinite(value).all():
+        raise ValueError(f"Non-finite {description} during gradient-masking diagnostics.")
+
+
 def compute_gradient_health(
     model: torch.nn.Module,
     images: torch.Tensor,
@@ -19,7 +24,8 @@ def compute_gradient_health(
     Computes per-sample input gradient statistics to diagnose vanishing,
     exploding, non-finite, or zeroed gradients.
     """
-    if loss_fn is None:
+    default_loss = loss_fn is None
+    if default_loss:
         if multi_label:
             loss_fn = lambda o, l: F.binary_cross_entropy_with_logits(o, l.float())
         else:
@@ -45,7 +51,7 @@ def compute_gradient_health(
             "median_l2_norm": None,
             "median_mean_abs": None,
             "median_near_zero_fraction": None,
-            "non_finite": True,
+            "non_finite": None,
             "details": f"Failed to compute input gradients: {exc}",
         }
     finally:
@@ -55,16 +61,18 @@ def compute_gradient_health(
     if grads is None:
         return {
             "status": "SUSPICIOUS",
-            "median_l2_norm": 0.0,
-            "median_mean_abs": 0.0,
-            "median_near_zero_fraction": 1.0,
+            "median_l2_norm": None,
+            "median_mean_abs": None,
+            "median_near_zero_fraction": None,
             "non_finite": False,
             "input_disconnected": True,
             "details": "Input gradients are disconnected/None (non-differentiable model path).",
         }
 
-    # Per-sample metrics
+    # Default losses average over the batch; undo that scaling for each sample.
     batch_size = images.shape[0]
+    if default_loss:
+        grads = grads * batch_size
     l2_norms = []
     mean_abs_list = []
     near_zero_fractions = []
@@ -103,7 +111,7 @@ def compute_gradient_health(
     median_mean_abs = float(mean_abs_list[mid])
     median_near_zero = float(near_zero_fractions[mid])
 
-    # Literature heuristics (Athalye et al.): vanishing norm or >90% zero elements
+    # Heuristics are scale-dependent, particularly for multi-label mean losses.
     is_suspicious = (median_l2 < 1e-5) or (median_near_zero > 0.90)
 
     if is_suspicious:
@@ -122,8 +130,8 @@ def compute_gradient_health(
 
     return {
         "status": status,
-        "median_l2_norm": round(median_l2, 6),
-        "median_mean_abs": round(median_mean_abs, 8),
+        "median_l2_norm": median_l2,
+        "median_mean_abs": median_mean_abs,
         "median_near_zero_fraction": round(median_near_zero, 4),
         "non_finite": False,
         "details": details,
@@ -143,7 +151,7 @@ def evaluate_loss_landscape_ray(
     """
     Evaluates loss along the 1D direction of the gradient ray:
     x(alpha) = clamp(x + alpha * sign(grad_x L), 0, 1).
-    Uses 0 backward passes (only forward passes).
+    Computes an input gradient followed by forward passes.
     """
     if loss_fn is None:
         if multi_label:
@@ -158,7 +166,7 @@ def evaluate_loss_landscape_ray(
     if eligible_count == 0:
         return {
             "status": "NOT_AVAILABLE",
-            "alphas": [float(round(a, 6)) for a in alphas],
+            "alphas": [float(a) for a in alphas],
             "losses": [],
             "slope": None,
             "details": "No clean-correct samples available for loss ray evaluation.",
@@ -173,11 +181,11 @@ def evaluate_loss_landscape_ray(
         model.zero_grad(set_to_none=True)
         out = model(x_in)
         loss = loss_fn(out, sub_labels)
-        grad = torch.autograd.grad(loss, x_in, allow_unused=True)[0]
+        grad = torch.autograd.grad(loss, x_in, allow_unused=True)[0] if loss.requires_grad else None
     except Exception as exc:
         return {
             "status": "ERROR",
-            "alphas": [float(round(a, 6)) for a in alphas],
+            "alphas": [float(a) for a in alphas],
             "losses": [],
             "slope": None,
             "details": f"Failed gradient calculation for loss ray: {exc}",
@@ -186,10 +194,15 @@ def evaluate_loss_landscape_ray(
     if grad is None:
         return {
             "status": "SUSPICIOUS",
-            "alphas": [float(round(a, 6)) for a in alphas],
+            "alphas": [float(a) for a in alphas],
             "losses": [],
             "slope": None,
             "details": "Model path is non-differentiable; directional loss cannot be computed.",
+        }
+    if not torch.isfinite(grad).all():
+        return {
+            "status": "ERROR", "alphas": [float(a) for a in alphas],
+            "losses": [], "slope": None, "details": "Non-finite input gradient in loss ray.",
         }
 
     grad_sign = grad.sign()
@@ -201,6 +214,11 @@ def evaluate_loss_landscape_ray(
             perturbed = torch.clamp(sub_images + a * grad_sign, 0.0, 1.0)
             outputs = model(perturbed)
             sample_loss = loss_fn(outputs, sub_labels).item()
+            if not math.isfinite(sample_loss):
+                return {
+                    "status": "ERROR", "alphas": [float(a) for a in alphas],
+                    "losses": [], "slope": None, "details": "Non-finite loss in loss ray.",
+                }
             losses.append(sample_loss)
 
     l0 = losses[0]
@@ -229,9 +247,9 @@ def evaluate_loss_landscape_ray(
 
     return {
         "status": status,
-        "alphas": [float(round(a, 6)) for a in alphas],
-        "losses": [float(round(l, 6)) for l in losses],
-        "slope": float(round(slope, 6)),
+        "alphas": [float(a) for a in alphas],
+        "losses": [float(l) for l in losses],
+        "slope": float(slope),
         "details": details,
     }
 
@@ -258,7 +276,7 @@ def evaluate_pgd_restarts(
         return {
             "status": "NOT_AVAILABLE",
             "restart_success_rates": [],
-            "spread_percentage_points": 0.0,
+            "spread_percentage_points": None,
             "details": "No clean-correct samples available to calculate ASR across restarts.",
         }
 
@@ -281,8 +299,10 @@ def evaluate_pgd_restarts(
             random_start=True,
             multi_label=multi_label,
         )
+        _require_finite(adv, "PGD restart images")
         with torch.no_grad():
             outputs = model(adv)
+            _require_finite(outputs, "PGD restart outputs")
             if multi_label:
                 thresh = threshold if not isinstance(threshold, torch.Tensor) else threshold.to(outputs.device)
                 preds = (outputs.sigmoid() > thresh).long()
@@ -296,6 +316,13 @@ def evaluate_pgd_restarts(
         rates.append(round(asr, 2))
 
     spread = max(rates) - min(rates) if len(rates) > 1 else 0.0
+    if len(rates) < 2:
+        return {
+            "status": "NOT_RUN",
+            "restart_success_rates": rates,
+            "spread_percentage_points": None,
+            "details": "Restart sensitivity requires at least two independent attack runs.",
+        }
     is_suspicious = spread >= 20.0
 
     if is_suspicious:
@@ -376,11 +403,13 @@ def evaluate_attack_strength_consistency(
         adv_images = adv_images.detach().requires_grad_(True)
         model.zero_grad(set_to_none=True)
         outputs = model(adv_images)
+        _require_finite(outputs, "step sweep outputs")
         loss = loss_fn(outputs, labels)
-        grads = torch.autograd.grad(loss, adv_images, allow_unused=True)[0]
-
+        grads = torch.autograd.grad(loss, adv_images, allow_unused=True)[0] if loss.requires_grad else None
         if grads is None:
-            break
+            raise InputGradientUnavailableError("Input gradient unavailable during step sweep.")
+        if not torch.isfinite(grads).all():
+            raise ValueError("Non-finite input gradient during step sweep.")
 
         adv_images = adv_images.detach() + alpha * grads.sign()
         pert = torch.clamp(adv_images - orig_images, min=-epsilon, max=epsilon)
@@ -389,6 +418,7 @@ def evaluate_attack_strength_consistency(
         if step_idx in target_steps:
             with torch.no_grad():
                 step_out = model(adv_images)
+                _require_finite(step_out, "step sweep outputs")
                 if multi_label:
                     thresh = threshold if not isinstance(threshold, torch.Tensor) else threshold.to(step_out.device)
                     preds = (step_out.sigmoid() > thresh).long()
@@ -401,7 +431,7 @@ def evaluate_attack_strength_consistency(
             asr = 100.0 * float(fooled.sum().item()) / eligible
             step_rates[step_idx] = round(asr, 2)
 
-    step_results = [step_rates.get(s, 0.0) for s in target_steps]
+    step_results = [step_rates[s] for s in target_steps]
     for i in range(1, len(step_results)):
         drop = step_results[i - 1] - step_results[i]
         if drop > 5.0:
@@ -423,8 +453,10 @@ def evaluate_attack_strength_consistency(
             random_start=True,
             multi_label=multi_label,
         )
+        _require_finite(adv_eps, "epsilon sweep images")
         with torch.no_grad():
             eps_out = model(adv_eps)
+            _require_finite(eps_out, "epsilon sweep outputs")
             if multi_label:
                 thresh = threshold if not isinstance(threshold, torch.Tensor) else threshold.to(eps_out.device)
                 preds = (eps_out.sigmoid() > thresh).long()
@@ -450,11 +482,11 @@ def evaluate_attack_strength_consistency(
         status = "SUSPICIOUS"
         details = (
             f"Non-monotonic attack strength observed: {len(drops)} drop(s) detected. "
-            "Increasing optimization budget did not yield equal or higher attack success."
+            "Final-iterate rates varied across these runs; this is a heuristic, not proof of masking."
         )
     else:
         status = "OK"
-        details = "Attack success rate maintained or improved monotonically with steps and epsilon."
+        details = "No drop greater than 5 percentage points was observed in the sampled step and epsilon sweeps."
 
     return {
         "status": status,
@@ -490,16 +522,20 @@ def evaluate_fgsm_vs_pgd(
             f"(FGSM: {fgsm_asr:.2f}%, PGD: {pgd_asr:.2f}%). "
             "Iterative gradient descent failed to find better adversaries than single-step gradient."
         )
-    else:
+    elif diff >= 0:
         status = "OK"
         details = (
-            f"Iterative PGD ({pgd_asr:.2f}%) matches or outperforms one-step FGSM ({fgsm_asr:.2f}%)."
+            f"FGSM ({fgsm_asr:.2f}%) exceeds PGD ({pgd_asr:.2f}%) by at most the {tolerance:.2f} pp tolerance."
         )
+    else:
+        status = "OK"
+        details = f"Iterative PGD ({pgd_asr:.2f}%) matches or outperforms FGSM ({fgsm_asr:.2f}%)."
 
     return {
         "status": status,
         "fgsm_success_rate": round(fgsm_asr, 2),
         "pgd_success_rate": round(pgd_asr, 2),
+        "delta": round(diff, 2),
         "details": details,
     }
 
@@ -517,14 +553,13 @@ def evaluate_random_search_baseline(
 ) -> Dict[str, Any]:
     """
     Lightweight Zero-Order (Gradient-Free) Random Perturbation Check.
-    If pure random uniform noise achieves higher ASR than gradient-based PGD,
-    gradients are demonstrably misleading or obfuscated.
+    A random-noise advantage over PGD is a heuristic warning, not proof of masking.
     """
     eligible = int(clean_correct_mask.sum().item())
     if eligible == 0:
         return {
             "status": "NOT_AVAILABLE",
-            "random_search_success_rate": 0.0,
+            "random_search_success_rate": None,
             "pgd_success_rate": round(pgd_asr, 2),
             "details": "No clean-correct samples available for random search.",
         }
@@ -541,6 +576,7 @@ def evaluate_random_search_baseline(
             noise = torch.empty_like(sub_images).uniform_(-epsilon, epsilon)
             perturbed = torch.clamp(sub_images + noise, 0.0, 1.0)
             outputs = model(perturbed)
+            _require_finite(outputs, "random-search outputs")
             if multi_label:
                 thresh = threshold if not isinstance(threshold, torch.Tensor) else threshold.to(outputs.device)
                 preds = (outputs.sigmoid() > thresh).long()
@@ -563,8 +599,8 @@ def evaluate_random_search_baseline(
     else:
         status = "OK"
         details = (
-            f"Gradient-guided PGD ({pgd_asr:.2f}%) effectively outperforms "
-            f"random uniform perturbation ({random_asr:.2f}%)."
+            f"Random search ({random_asr:.2f}%) did not exceed PGD ({pgd_asr:.2f}%) "
+            "by more than 5 percentage points."
         )
 
     return {
@@ -583,18 +619,29 @@ def analyze_gradient_masking(
     alpha: float = 2 / 255,
     pgd_steps: int = 10,
     pgd_restarts: int = 2,
-    baseline_pgd_asr: Optional[float] = None,
-    baseline_fgsm_asr: Optional[float] = None,
     run_random_search: bool = True,
     max_diagnostic_samples: int = 16,
     multi_label: bool = False,
     threshold: Union[float, torch.Tensor] = 0.68,
     fast_mode: bool = False,
+    bpda_quantization_levels: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     Master orchestrator evaluating heuristic indicators of gradient masking.
     Supports both single-label classification and multi-label open-vocabulary tagging (RAM++).
     """
+    if images.shape[0] == 0 or labels.shape[0] != images.shape[0]:
+        raise ValueError("Diagnostics require a non-empty image batch with one label per image.")
+    if max_diagnostic_samples < 1 or pgd_steps < 1 or pgd_restarts < 1:
+        raise ValueError("Diagnostic sample cap, PGD steps, and restarts must be positive.")
+    if not math.isfinite(epsilon) or not math.isfinite(alpha) or epsilon <= 0 or alpha <= 0:
+        raise ValueError("Epsilon and alpha must be finite and positive.")
+    if not torch.isfinite(images).all() or (images < 0).any() or (images > 1).any():
+        raise ValueError("Diagnostic images must be finite and in the [0, 1] pixel range.")
+    if bpda_quantization_levels is not None and (
+        bpda_quantization_levels < 2 or not hasattr(model, "base_model")
+    ):
+        raise ValueError("BPDA ray requires a quantized pipeline with a base model and at least two levels.")
     model.eval()
     device = images.device
 
@@ -609,6 +656,8 @@ def analyze_gradient_masking(
     # 1. Clean accuracy and clean-correct mask
     with torch.no_grad():
         clean_outputs = model(diag_images)
+        if not torch.isfinite(clean_outputs).all():
+            raise ValueError("Model produced non-finite clean outputs during diagnostics.")
         if multi_label:
             thresh = threshold if not isinstance(threshold, torch.Tensor) else threshold.to(clean_outputs.device)
             clean_predictions = (clean_outputs.sigmoid() > thresh).long()
@@ -666,54 +715,49 @@ def analyze_gradient_masking(
             "limitations": ["Incomplete gradient-based attack measurements are unavailable."],
         }
 
-    # If baseline ASRs were not provided, compute them on the diagnostic batch
-    if baseline_fgsm_asr is None:
-        try:
-            adv_fgsm = fgsm_attack(model, diag_images, diag_labels, epsilon=epsilon, multi_label=multi_label)
-        except InputGradientUnavailableError as exc:
-            return unavailable_gradient_report(exc)
-        with torch.no_grad():
-            f_out = model(adv_fgsm)
-            if multi_label:
-                thresh = threshold if not isinstance(threshold, torch.Tensor) else threshold.to(f_out.device)
-                f_preds = (f_out.sigmoid() > thresh).long()
-                fgsm_correct = (f_preds == diag_labels.long()).all(dim=1)
-            else:
-                f_preds = f_out.argmax(dim=1)
-                fgsm_correct = f_preds.eq(diag_labels.long())
-        fgsm_fooled = clean_correct & ~fgsm_correct
-        baseline_fgsm_asr = 100.0 * float(fgsm_fooled.sum().item()) / clean_correct_count
-
-    if baseline_pgd_asr is None:
-        try:
-            adv_pgd = pgd_attack(
-                model=model,
-                images=diag_images,
-                labels=diag_labels,
-                epsilon=epsilon,
-                alpha=alpha,
-                steps=pgd_steps,
-                random_start=True,
-                multi_label=multi_label,
-            )
-        except InputGradientUnavailableError as exc:
-            return unavailable_gradient_report(exc)
-        with torch.no_grad():
-            p_out = model(adv_pgd)
-            if multi_label:
-                thresh = threshold if not isinstance(threshold, torch.Tensor) else threshold.to(p_out.device)
-                p_preds = (p_out.sigmoid() > thresh).long()
-                pgd_correct = (p_preds == diag_labels.long()).all(dim=1)
-            else:
-                p_preds = p_out.argmax(dim=1)
-                pgd_correct = p_preds.eq(diag_labels.long())
-        pgd_fooled = clean_correct & ~pgd_correct
-        baseline_pgd_asr = 100.0 * float(pgd_fooled.sum().item()) / clean_correct_count
-
-    # Signal 1: Input Gradient Health
     sig_grad = compute_gradient_health(model, diag_images, diag_labels, multi_label=multi_label)
+    if sig_grad["status"] == "ERROR":
+        return {
+            "status": "ERROR",
+            "summary": "Input gradient health could not be established; attack measurements were not run.",
+            "warning_reasons": [sig_grad["details"]],
+            "actionable_guidance": ["Inspect the model and inputs for numerical or gradient errors."],
+            "signals": {"gradient_health": sig_grad},
+            "metadata": {
+                "sample_count": total_samples, "clean_correct_count": clean_correct_count,
+                "clean_accuracy": round(clean_accuracy, 2), "epsilon": float(epsilon),
+                "pgd_steps": pgd_steps, "device": str(device), "multi_label": multi_label,
+            },
+            "limitations": ["Gradient-based attack measurements were not run."],
+        }
     if sig_grad.get("input_disconnected"):
         return unavailable_gradient_report(sig_grad["details"], sig_grad)
+
+    # Compute baselines on exactly the same samples and eligibility mask as the other signals.
+    def attack_success_rate(adversarial_images):
+        if not torch.isfinite(adversarial_images).all():
+            raise ValueError("Attack produced non-finite images during diagnostics.")
+        with torch.no_grad():
+            outputs = model(adversarial_images)
+            if not torch.isfinite(outputs).all():
+                raise ValueError("Model produced non-finite attack outputs during diagnostics.")
+            if multi_label:
+                thresh = threshold if not isinstance(threshold, torch.Tensor) else threshold.to(outputs.device)
+                correct = ((outputs.sigmoid() > thresh).long() == diag_labels.long()).all(dim=1)
+            else:
+                correct = outputs.argmax(dim=1).eq(diag_labels.long())
+        return 100.0 * float((clean_correct & ~correct).sum().item()) / clean_correct_count
+
+    try:
+        adv_fgsm = fgsm_attack(model, diag_images, diag_labels, epsilon=epsilon, multi_label=multi_label)
+        adv_pgd = pgd_attack(
+            model=model, images=diag_images, labels=diag_labels, epsilon=epsilon,
+            alpha=alpha, steps=pgd_steps, random_start=True, multi_label=multi_label,
+        )
+    except InputGradientUnavailableError as exc:
+        return unavailable_gradient_report(exc)
+    baseline_fgsm_asr = attack_success_rate(adv_fgsm)
+    baseline_pgd_asr = attack_success_rate(adv_pgd)
 
     # Signal 2: 1D Loss Landscape Ray
     sig_ray = evaluate_loss_landscape_ray(
@@ -726,28 +770,37 @@ def analyze_gradient_masking(
     )
 
     # Compute BPDA loss ray for direct side-by-side comparison graph
-    bpda_ray = {"alphas": sig_ray.get("alphas", []), "losses": []}
-    if multi_label and hasattr(model, "base_model"):
+    bpda_ray = {"status": "NOT_RUN", "losses": [], "details": "BPDA ray was not requested."}
+    if bpda_quantization_levels is not None:
         try:
             from attacks.bpda_pgd import straight_through_quantize
             sub_imgs = diag_images[clean_correct]
             sub_lbls = diag_labels[clean_correct]
             x_b = sub_imgs.clone().detach().requires_grad_(True)
-            quant_levels = getattr(model, "levels", 8)
-            x_bq = straight_through_quantize(x_b, quant_levels)
+            x_bq = straight_through_quantize(x_b, bpda_quantization_levels)
             out_b = model.base_model(x_bq)
-            loss_b = F.binary_cross_entropy_with_logits(out_b, sub_lbls.float())
-            b_grad = torch.autograd.grad(loss_b, x_b, allow_unused=True)[0]
-            if b_grad is not None:
-                b_sign = b_grad.sign()
-                with torch.no_grad():
-                    for a in sig_ray.get("alphas", []):
-                        p_img = torch.clamp(sub_imgs + a * b_sign, 0.0, 1.0)
-                        p_out = model(p_img)
-                        bpda_ray["losses"].append(float(round(F.binary_cross_entropy_with_logits(p_out, sub_lbls.float()).item(), 6)))
-        except Exception:
-            pass
+            loss_b = (F.binary_cross_entropy_with_logits(out_b, sub_lbls.float())
+                      if multi_label else F.cross_entropy(out_b, sub_lbls.long()))
+            b_grad = torch.autograd.grad(loss_b, x_b, allow_unused=True)[0] if loss_b.requires_grad else None
+            if b_grad is None or not torch.isfinite(b_grad).all():
+                raise ValueError("BPDA input gradient is unavailable or non-finite.")
+            b_sign = b_grad.sign()
+            with torch.no_grad():
+                for a in sig_ray.get("alphas", []):
+                    p_img = torch.clamp(sub_imgs + a * b_sign, 0.0, 1.0)
+                    p_out = model(p_img)
+                    loss = (F.binary_cross_entropy_with_logits(p_out, sub_lbls.float())
+                            if multi_label else F.cross_entropy(p_out, sub_lbls.long()))
+                    value = loss.item()
+                    if not math.isfinite(value):
+                        raise ValueError("Non-finite BPDA ray loss.")
+                    bpda_ray["losses"].append(float(value))
+            bpda_ray.update(status="OK", details="BPDA loss ray measured.")
+        except Exception as exc:
+            bpda_ray.update(status="ERROR", losses=[], details=f"BPDA loss ray failed: {exc}")
     sig_ray["bpda_losses"] = bpda_ray["losses"]
+    sig_ray["bpda_status"] = bpda_ray["status"]
+    sig_ray["bpda_details"] = bpda_ray["details"]
 
     # Signal 3: PGD Restart Sensitivity
     try:
@@ -770,11 +823,11 @@ def analyze_gradient_masking(
     # Signal 4: Attack Strength Consistency
     if fast_mode:
         sig_strength = {
-            "status": "OK",
-            "step_sweep": {"steps": [pgd_steps], "success_rates": [baseline_pgd_asr]},
-            "epsilon_sweep": {"epsilons": [round(float(epsilon), 5)], "success_rates": [baseline_pgd_asr]},
+            "status": "NOT_RUN",
+            "step_sweep": {"steps": [], "success_rates": []},
+            "epsilon_sweep": {"epsilons": [], "success_rates": []},
             "non_monotonic_drops": [],
-            "details": "Attack strength consistency verified across simulation baseline.",
+            "details": "Attack strength sweeps were not run in fast mode.",
         }
     else:
         try:
@@ -813,7 +866,7 @@ def analyze_gradient_masking(
     else:
         sig_rand = {
             "status": "NOT_RUN",
-            "random_search_success_rate": 0.0,
+            "random_search_success_rate": None,
             "pgd_success_rate": round(baseline_pgd_asr, 2),
             "details": "Random search baseline was disabled by configuration.",
         }
@@ -838,11 +891,10 @@ def analyze_gradient_masking(
             "apply BPDA (Backward Pass Differentiable Approximation)."
         )
 
-    if sig_ray["status"] == "SUSPICIOUS":
+    if sig_ray["status"] in ("SUSPICIOUS", "ERROR"):
         warning_reasons.append(f"Loss Landscape: {sig_ray['details']}")
         actionable_guidance.append(
-            "Loss decreases along the gradient direction. The local gradient vector is misleading; "
-            "evaluate with adaptive step sizes or zeroth-order optimization."
+            "Inspect the loss-ray measurement and consider adaptive step sizes or gradient-free evaluation."
         )
 
     if sig_restarts["status"] == "SUSPICIOUS":
@@ -869,8 +921,11 @@ def analyze_gradient_masking(
             "Pure random perturbations outperformed gradient descent. Perform robust evaluation using decision-based attacks (e.g., Square Attack or RayS)."
         )
 
+    if sig_ray["bpda_status"] == "ERROR":
+        warning_reasons.append(f"BPDA Loss Ray: {sig_ray['bpda_details']}")
+
     # Determine overall status
-    if any(s.get("status") == "ERROR" for s in signals.values()):
+    if any(s.get("status") == "ERROR" for s in signals.values()) or sig_ray["bpda_status"] == "ERROR":
         status = "WARNING"
         summary = (
             f"Potential gradient masking or numerical instability: {len(warning_reasons)} warning(s) flagged. "
@@ -882,6 +937,9 @@ def analyze_gradient_masking(
             f"Potential gradient masking: {len(warning_reasons)} suspicious signal(s) observed. "
             "The evaluated gradient-based attacks may be underestimating the model's true vulnerability."
         )
+    elif any(s.get("status") in ("NOT_RUN", "NOT_AVAILABLE") for s in signals.values()):
+        status = "INCONCLUSIVE"
+        summary = "No warning was detected in the completed checks, but some diagnostics were not run or unavailable."
     else:
         status = "NO_STRONG_SIGNAL"
         summary = (
@@ -901,11 +959,19 @@ def analyze_gradient_masking(
             "clean_accuracy": round(clean_accuracy, 2),
             "epsilon": round(float(epsilon), 6),
             "pgd_steps": pgd_steps,
+            "pgd_restarts": 1 if fast_mode else pgd_restarts,
+            "alpha": float(alpha),
+            "pgd_random_start": True,
+            "fgsm_success_rate": round(baseline_fgsm_asr, 2),
+            "pgd_success_rate": round(baseline_pgd_asr, 2),
             "device": str(device),
             "multi_label": multi_label,
         },
         "limitations": [
             "This is a heuristic diagnostic and does not prove the presence or absence of gradient masking.",
             "Results apply strictly to the evaluated sample batch, threat model (Linf), and attack configurations.",
+            "Gradient magnitude heuristics depend on the loss scale and model output dimensions.",
+            "Small sample sets and independent random starts can produce noisy attack-rate comparisons.",
+            "The loss ray extends to 1.5 times epsilon for visualization; points beyond epsilon are outside the attack budget.",
         ],
     }
