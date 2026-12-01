@@ -3,6 +3,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from attacks.loss_utils import InputGradientUnavailableError
 from evaluation.gradient_masking import (
     compute_gradient_health,
     evaluate_loss_landscape_ray,
@@ -87,8 +88,8 @@ def test_gradient_health_zero_grad():
 
     res = compute_gradient_health(model, images, labels)
     assert res["status"] == "SUSPICIOUS"
-    assert res["median_l2_norm"] == 0.0
-    assert res["median_near_zero_fraction"] == 1.0
+    assert res["median_l2_norm"] is None
+    assert res["median_near_zero_fraction"] is None
 
 
 def test_gradient_health_non_finite():
@@ -110,10 +111,10 @@ def test_loss_landscape_ray():
     epsilon = 8 / 255
     res = evaluate_loss_landscape_ray(model, images, labels, mask, epsilon=epsilon)
     assert res["status"] == "OK"
-    assert res["alphas"] == [
-        round(scale * epsilon, 6)
+    assert res["alphas"] == pytest.approx([
+        scale * epsilon
         for scale in (0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5)
-    ]
+    ])
     assert len(res["losses"]) == len(res["alphas"])
     assert res["losses"][0] == pytest.approx(F.cross_entropy(model(images), labels).item(), abs=1e-6)
     assert res["losses"][-1] > res["losses"][0]
@@ -149,6 +150,31 @@ def test_pgd_restarts():
     assert res["status"] in ("OK", "SUSPICIOUS")
     assert len(res["restart_success_rates"]) == 2
     assert res["restart_success_rates"][0] == 50.0
+
+
+def test_single_restart_does_not_claim_stability():
+    model = DummyLinearModel()
+    images = torch.rand(1, 3, 32, 32)
+    labels = torch.tensor([0])
+    result = evaluate_pgd_restarts(
+        model, images, labels, torch.tensor([True]), restarts=1, baseline_pgd_asr=0.0
+    )
+    assert result["status"] == "NOT_RUN"
+    assert result["spread_percentage_points"] is None
+
+
+def test_fast_diagnostics_mark_skipped_sweeps_as_not_run():
+    model = DummyLinearModel()
+    images = torch.rand(2, 3, 32, 32)
+    with torch.no_grad():
+        labels = model(images).argmax(dim=1)
+    result = analyze_gradient_masking(
+        model, images, labels, pgd_steps=1, fast_mode=True, run_random_search=False
+    )
+    assert result["signals"]["attack_strength_consistency"]["status"] == "NOT_RUN"
+    assert result["signals"]["pgd_restart_sensitivity"]["status"] == "NOT_RUN"
+    assert result["signals"]["gradient_free_baseline"]["random_search_success_rate"] is None
+    assert result["status"] in ("WARNING", "INCONCLUSIVE")
 
 
 def test_fgsm_vs_pgd_discrepancy():
@@ -198,13 +224,8 @@ def test_analyze_gradient_masking_zero_clean_correct():
     _assert_json_serializable(res)
 
 
-@pytest.mark.parametrize(
-    "baseline_kwargs",
-    [{}, {"baseline_fgsm_asr": 0.0}, {"baseline_fgsm_asr": 0.0, "baseline_pgd_asr": 0.0}],
-    ids=["no-baselines", "fgsm-baseline", "both-baselines"],
-)
 @pytest.mark.parametrize("frozen", [False, True], ids=["trainable", "frozen"])
-def test_analyze_gradient_masking_masked_model(baseline_kwargs, frozen):
+def test_analyze_gradient_masking_masked_model(frozen):
     model = DummyZeroGradModel()
     if frozen:
         model.requires_grad_(False)
@@ -220,7 +241,6 @@ def test_analyze_gradient_masking_masked_model(baseline_kwargs, frozen):
         labels=labels,
         pgd_steps=5,
         pgd_restarts=1,
-        **baseline_kwargs,
     )
     assert res["status"] == "WARNING"
     assert len(res["warning_reasons"]) > 0
@@ -245,6 +265,72 @@ def test_analyze_gradient_masking_output_serializability():
     )
     assert res["status"] in ("WARNING", "NO_STRONG_SIGNAL")
     _assert_json_serializable(res)
+
+
+def test_gradient_health_batch_size_does_not_change_per_sample_norm():
+    model = DummyLinearModel()
+    image = torch.rand(1, 3, 32, 32)
+    one = compute_gradient_health(model, image, torch.tensor([0]))
+    repeated = compute_gradient_health(model, image.repeat(4, 1, 1, 1), torch.zeros(4, dtype=torch.long))
+    assert repeated["median_l2_norm"] == pytest.approx(one["median_l2_norm"], rel=1e-5)
+
+
+def test_diagnostic_baselines_are_recomputed_on_capped_batch(monkeypatch):
+    import evaluation.gradient_masking as gm
+    model = DummyLinearModel()
+    images = torch.rand(4, 3, 32, 32)
+    with torch.no_grad():
+        labels = model(images).argmax(dim=1)
+    seen = []
+
+    def attack(model, images, labels, **kwargs):
+        seen.append(len(images))
+        return images
+
+    monkeypatch.setattr(gm, "fgsm_attack", attack)
+    monkeypatch.setattr(gm, "pgd_attack", attack)
+    result = gm.analyze_gradient_masking(
+        model, images, labels, max_diagnostic_samples=2, pgd_steps=1,
+        fast_mode=True, run_random_search=False,
+    )
+    assert seen == [2, 2]
+    assert result["metadata"]["sample_count"] == 2
+    assert result["signals"]["fgsm_vs_pgd"]["fgsm_success_rate"] == 0
+    assert result["signals"]["fgsm_vs_pgd"]["pgd_success_rate"] == 0
+    assert result["status"] == "INCONCLUSIVE"
+
+
+def test_loss_ray_error_is_reported_in_overall_warning(monkeypatch):
+    import evaluation.gradient_masking as gm
+    model = DummyLinearModel()
+    images = torch.rand(2, 3, 32, 32)
+    with torch.no_grad():
+        labels = model(images).argmax(dim=1)
+    monkeypatch.setattr(gm, "evaluate_loss_landscape_ray", lambda **kwargs: {
+        "status": "ERROR", "details": "ray failed", "alphas": [], "losses": [], "slope": None,
+    })
+    result = gm.analyze_gradient_masking(
+        model, images, labels, pgd_steps=1, fast_mode=True, run_random_search=False
+    )
+    assert result["status"] == "WARNING"
+    assert any("ray failed" in reason for reason in result["warning_reasons"])
+
+
+def test_strength_sweep_does_not_invent_zero_when_gradient_disappears():
+    model = DummyZeroGradModel()
+    images = torch.rand(1, 3, 32, 32)
+    with pytest.raises(InputGradientUnavailableError):
+        evaluate_attack_strength_consistency(model, images, torch.tensor([0]), torch.tensor([True]))
+
+
+def test_restart_rejects_nonfinite_attack_images(monkeypatch):
+    import evaluation.gradient_masking as gm
+    monkeypatch.setattr(gm, "pgd_attack", lambda **kwargs: torch.full_like(kwargs["images"], float("nan")))
+    with pytest.raises(ValueError, match="Non-finite PGD restart images"):
+        evaluate_pgd_restarts(
+            DummyLinearModel(), torch.rand(1, 3, 32, 32), torch.tensor([0]),
+            torch.tensor([True]), restarts=2,
+        )
 
 
 if __name__ == "__main__":

@@ -44,14 +44,23 @@ if FASTAPI_AVAILABLE:
                 try:
                     with open(fpath, "r", encoding="utf-8") as f:
                         data = json.load(f)
+                    assessment = data.get("final_assessment") or {}
+                    ram_mode = data.get("ram_mode", False)
+                    legacy_ram = ram_mode and "worst_tag_preservation_rate" not in assessment
                     runs.append({
                         "run_id": data.get("run_id"),
                         "model_name": data.get("model_name"),
-                        "status": data.get("final_assessment", {}).get("overall_status"),
-                        "clean_accuracy": data.get("final_assessment", {}).get("clean_accuracy"),
-                        "max_asr": data.get("final_assessment", {}).get("max_attack_success_rate"),
-                        "budget_consumed": data.get("final_assessment", {}).get("budget_consumed"),
-                        "timestamp": data.get("final_assessment", {}).get("timestamp"),
+                        "status": assessment.get("overall_status"),
+                        "clean_accuracy": None if ram_mode else assessment.get("clean_accuracy"),
+                        "max_asr": None if ram_mode else assessment.get("max_attack_success_rate"),
+                        "worst_tag_preservation_rate": assessment.get("worst_tag_preservation_rate") if ram_mode else None,
+                        "max_tag_loss_rate": assessment.get("max_tag_loss_rate") if ram_mode else None,
+                        "legacy_metric_warning": (
+                            "Legacy RAM++ accuracy/ASR fields may represent tag retention/loss and include placeholders; inspect the original audit."
+                            if legacy_ram else None
+                        ),
+                        "budget_consumed": assessment.get("budget_consumed"),
+                        "timestamp": assessment.get("timestamp"),
                     })
                 except Exception:
                     continue
@@ -63,7 +72,12 @@ if FASTAPI_AVAILABLE:
         if not os.path.exists(fpath):
             raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
         with open(fpath, "r", encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
+        if data.get("ram_mode") and "worst_tag_preservation_rate" not in (data.get("final_assessment") or {}):
+            data["legacy_metric_warning"] = (
+                "Legacy RAM++ accuracy/ASR fields may represent tag retention/loss and include placeholders, not ground-truth metrics."
+            )
+        return data
 
     @router.get("/runs/{run_id}/assessment")
     def get_run_assessment(run_id: str, results_dir: str = "results/runs") -> Dict[str, Any]:
@@ -71,6 +85,8 @@ if FASTAPI_AVAILABLE:
         assessment = run_data.get("final_assessment")
         if not assessment:
             raise HTTPException(status_code=404, detail="Assessment not available for this run.")
+        if run_data.get("legacy_metric_warning"):
+            return {**assessment, "legacy_metric_warning": run_data["legacy_metric_warning"]}
         return assessment
 
     @router.get("/runs/{run_id}/decisions")

@@ -34,6 +34,7 @@ class AdaptiveDecisionPolicy:
         trust_flags_by_action: Dict[str, Dict[str, Any]],
         remaining_budget: int,
         anomalies_detected: List[str],
+        ram_mode: bool = False,
     ) -> DecisionRecord:
         timestamp = datetime.utcnow().isoformat() + "Z"
 
@@ -95,6 +96,12 @@ class AdaptiveDecisionPolicy:
                 condition_evaluated=f"remaining_budget ({remaining_budget}) <= 0",
                 threshold_used="remaining_budget > 0",
                 measured_value=f"0 remaining (consumed {len(completed_actions)})",
+            )
+
+        if ram_mode:
+            return self._decide_ram_action(
+                step_number, completed_actions, metrics_by_action,
+                remaining_budget, anomalies_detected, timestamp,
             )
 
         # Rule 3: Baseline clean evaluation
@@ -315,4 +322,63 @@ class AdaptiveDecisionPolicy:
             condition_evaluated="all core evaluation phases completed",
             threshold_used="Core testing protocol completed",
             measured_value=f"{len(completed_actions)} actions executed",
+        )
+
+    def _decide_ram_action(
+        self, step_number, completed_actions, metrics_by_action,
+        remaining_budget, anomalies_detected, timestamp,
+    ):
+        """Choose RAM++ actions using measured tag loss, not classification accuracy."""
+        evidence = {}
+        if anomalies_detected:
+            action = DecisionAction.HALT_INTEGRITY_FAILURE
+            reason = "An evaluation step failed; no further robustness conclusion is valid."
+            evidence = {"anomalies": anomalies_detected}
+            cost = 0
+        elif "RUN_BASELINE" not in completed_actions:
+            action = DecisionAction.RUN_BASELINE
+            reason = "Measure the clean image's predicted tags as the attack reference, not ground truth."
+            cost = 1
+        elif "RUN_FGSM" not in completed_actions:
+            action = DecisionAction.RUN_FGSM
+            reason = "Test whether FGSM suppresses any clean reference tags."
+            evidence = {"baseline_tag_count": metrics_by_action.get("RUN_BASELINE", {}).get("tag_count")}
+            cost = 1
+        else:
+            fgsm_loss = metrics_by_action.get("RUN_FGSM", {}).get("tag_loss_rate")
+            pgd_loss = metrics_by_action.get("ESCALATE_PGD", {}).get("tag_loss_rate")
+            if not isinstance(fgsm_loss, (int, float)):
+                action = DecisionAction.HALT_INTEGRITY_FAILURE
+                reason = "FGSM tag loss was not measured; a decision cannot be based on a missing value."
+                cost = 0
+            elif "ESCALATE_PGD" not in completed_actions:
+                evidence = {"fgsm_tag_loss_rate": fgsm_loss}
+                if fgsm_loss >= min(self.asr_escalation_threshold, self.accuracy_drop_threshold) or remaining_budget >= 2:
+                    action = DecisionAction.ESCALATE_PGD
+                    reason = f"FGSM lost {fgsm_loss:.1f}% of baseline tags; test iterative PGD with a deterministic clean start."
+                    cost = 1
+                else:
+                    action = DecisionAction.STOP_SUFFICIENT_EVIDENCE
+                    reason = "Budget is limited and PGD was not run; no conclusion about untested attacks is justified."
+                    cost = 0
+            elif not isinstance(pgd_loss, (int, float)):
+                action = DecisionAction.HALT_INTEGRITY_FAILURE
+                reason = "PGD tag loss was not measured; a decision cannot be based on a missing value."
+                cost = 0
+            elif "TEST_DEFENSE" not in completed_actions:
+                action = DecisionAction.TEST_DEFENSE
+                reason = "Measure how input quantization changes retention of baseline tags under the tested attacks."
+                evidence = {"fgsm_tag_loss_rate": fgsm_loss, "pgd_tag_loss_rate": pgd_loss}
+                cost = 1
+            else:
+                action = DecisionAction.STOP_SUFFICIENT_EVIDENCE
+                reason = "The configured single-image tests are complete; they do not establish general robustness."
+                evidence = {"fgsm_tag_loss_rate": fgsm_loss, "pgd_tag_loss_rate": pgd_loss}
+                cost = 0
+        return DecisionRecord(
+            step_number=step_number, action=action, reason=reason,
+            supporting_evidence=evidence, expected_information="Single-image tag-retention evidence.",
+            budget_cost=cost, remaining_budget=remaining_budget, timestamp=timestamp,
+            condition_evaluated="RAM++ tag-retention policy", threshold_used="Measured baseline-tag loss",
+            measured_value=str(evidence) if evidence else "Not measured",
         )

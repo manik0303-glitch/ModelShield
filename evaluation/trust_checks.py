@@ -82,17 +82,22 @@ def check_metric_consistency(
     adversarial_accuracy,
     attack_success_rate,
 ):
-    values = [
-        clean_accuracy,
-        adversarial_accuracy,
-        attack_success_rate,
-    ]
-
-    passed = all(
+    accuracies_ok = all(
         isinstance(value, (int, float))
+        and not isinstance(value, bool)
         and 0.0 <= value <= 100.0
-        for value in values
+        for value in (clean_accuracy, adversarial_accuracy)
     )
+    if attack_success_rate is None:
+        asr_ok = isinstance(clean_accuracy, (int, float)) and not isinstance(clean_accuracy, bool) and clean_accuracy == 0.0
+    else:
+        asr_ok = (
+            isinstance(attack_success_rate, (int, float))
+            and not isinstance(attack_success_rate, bool)
+            and 0.0 <= attack_success_rate <= 100.0
+        )
+
+    passed = accuracies_ok and asr_ok
 
     return {
         "passed": passed,

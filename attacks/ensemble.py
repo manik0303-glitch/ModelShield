@@ -89,6 +89,13 @@ def evaluate_attack_ensemble(
             else 0.0
         )
 
+    def asr_percentage(numerator, denominator):
+        return (
+            100.0 * numerator / denominator
+            if denominator > 0
+            else None
+        )
+
     return {
         "clean_predictions": clean_predictions,
         "fgsm_predictions": fgsm_predictions,
@@ -104,13 +111,13 @@ def evaluate_attack_ensemble(
         "pgd_accuracy": percentage(
             int(pgd_correct.sum().item()), len(labels)
         ),
-        "fgsm_attack_success_rate": percentage(
+        "fgsm_attack_success_rate": asr_percentage(
             fgsm_successes, eligible
         ),
-        "pgd_attack_success_rate": percentage(
+        "pgd_attack_success_rate": asr_percentage(
             pgd_successes, eligible
         ),
-        "worst_case_attack_success_rate": percentage(
+        "worst_case_attack_success_rate": asr_percentage(
             worst_case_successes, eligible
         ),
         "clean_accuracy": percentage(

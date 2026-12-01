@@ -54,7 +54,7 @@ def tag_introduction_count(
     baseline_tags: List[str],
     attacked_tags: List[str],
 ) -> int:
-    """Number of new (hallucinated) tags introduced by the attack."""
+    """Number of tags in the attacked output that were absent from the baseline."""
     baseline_set = set(baseline_tags)
     attacked_set = set(attacked_tags)
     return len(attacked_set - baseline_set)
@@ -68,7 +68,7 @@ def tag_introduction_rate(
     Fraction of attacked tags that are NEW (not in baseline).
     Returns 0.0 if attacked_tags is empty.
 
-    Lower is better (attack didn't hallucinate new tags).
+    This does not establish whether the new tags are true or false.
     """
     attacked_set = set(attacked_tags)
     if not attacked_set:

@@ -161,6 +161,8 @@ class TestLiveModelEvaluation(unittest.TestCase):
     def test_evaluate_model_live_and_snapshot_generation(self):
         """Verifies evaluate_model_live executes genuine attack ensemble and builds valid snapshot."""
         model = DummyCifarModel()
+        with torch.no_grad():
+            clean_labels = model(self.dummy_images.to(self.device)).argmax(dim=1).cpu()
         snapshot, raw_res = evaluate_model_live(
             model=model,
             model_name="TestModel",
@@ -170,7 +172,7 @@ class TestLiveModelEvaluation(unittest.TestCase):
             epsilon=8.0 / 255.0,
             pgd_steps=2,
             device=self.device,
-            preloaded_data=(self.dummy_images, self.dummy_labels),
+            preloaded_data=(self.dummy_images, clean_labels),
         )
 
         # Integrity validation

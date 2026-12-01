@@ -234,20 +234,16 @@ def run_ram_preflight_checks(
     has_iface = model is not None and callable(getattr(model, "generate_tag", None)) \
         and hasattr(model, "visual_encoder")
     if has_iface:
-        meta: Dict[str, Any] = {}
-        try:
-            from model.ram_adapter import MODEL_METADATA
-            meta = dict(MODEL_METADATA)
-        except Exception:
-            pass
+        recorded_meta = getattr(model, "model_metadata", None)
+        meta: Dict[str, Any] = dict(recorded_meta) if isinstance(recorded_meta, dict) else {}
         arch = meta.get("architecture", model.__class__.__name__)
         record("model_interface", not getattr(model, "training", False),
                f"{arch}: tagging interface available; "
                + ("eval mode." if not getattr(model, "training", False) else "model is in TRAIN mode."))
         checks["model_provenance"] = {
             "passed": True,
-            "message": f"Architecture: {arch}; Source: {meta.get('checkpoint_source', 'unknown')}; "
-                       f"Pretrained: {meta.get('is_pretrained', 'unknown')}.",
+            "message": f"Recorded architecture: {arch}; source: {meta.get('checkpoint_source', 'unknown')}; "
+                       "checkpoint provenance is not independently verified by this preflight.",
             "metadata": meta,
         }
     else:

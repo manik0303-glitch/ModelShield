@@ -404,6 +404,31 @@ class TestModelSecurityRegressionGate(unittest.TestCase):
         self.assertEqual(len(result.failures), 0)
         self.assertTrue(any("diagnostics were inconclusive" in w for w in result.warnings))
 
+    def test_not_run_masking_never_claims_a_pass(self):
+        base = get_base_fixture()
+        cand = get_candidate_fixture(gradient_masking={"status": "NOT_RUN", "summary": "Not tested"})
+        thresholds = RegressionThresholds(warn_on_inconclusive_masking=False)
+
+        result = evaluate_regression_gate(base, cand, thresholds)
+
+        self.assertEqual(result.verdict, GateVerdict.WARN)
+        self.assertTrue(any("not run" in warning for warning in result.warnings))
+        self.assertFalse(any("passed gradient-masking" in check for check in result.passed_checks))
+
+    def test_legacy_ram_placeholder_is_not_treated_as_a_diagnostic(self):
+        base = get_base_fixture()
+        cand = get_candidate_fixture(gradient_masking={
+            "status": "NO_STRONG_SIGNAL",
+            "summary": "RAM++ vision-language evaluation normal",
+        })
+
+        for candidate in (cand, cand.to_dict()):
+            result = evaluate_regression_gate(base, candidate)
+            self.assertEqual(result.verdict, GateVerdict.WARN)
+            self.assertEqual(result.gradient_masking_assessment["status"], "NOT_RUN")
+            self.assertFalse(any("passed gradient-masking" in check for check in result.passed_checks))
+        self.assertEqual(EvaluationSnapshot.from_dict(cand.to_dict()).gradient_masking["status"], "NOT_RUN")
+
     def test_enforce_condition_equality_false(self):
         """When enforce_condition_equality=False, condition mismatches become WARN instead of FAIL."""
         base = get_base_fixture()

@@ -322,8 +322,12 @@ def plot_interactive_heatmap(diff_matrix: List[List[float]], epsilon: float, poo
 
 def plot_trajectory_chart(trajectory: List[Dict[str, Any]]) -> go.Figure:
     """Baseline-tag preservation across the evaluation checkpoints (clean = 100% by definition)."""
+    trajectory = [
+        t for t in trajectory
+        if t.get("tag_preservation_percent", t.get("true_class_prob", t.get("confidence"))) is not None
+    ]
     stages = [t.get("stage", f"Step {i}") for i, t in enumerate(trajectory)]
-    pres = [t.get("true_class_prob", t.get("confidence", 0.0)) for t in trajectory]
+    pres = [t.get("tag_preservation_percent", t.get("true_class_prob", t.get("confidence"))) for t in trajectory]
     labels = [
         f"{t.get('tags_kept')}/{t.get('tags_total')} tags ({v:.1f}%)" if t.get("tags_total") is not None else f"{v:.1f}%"
         for t, v in zip(trajectory, pres)
@@ -366,7 +370,7 @@ def plot_class_weakness_chart(class_metrics: Dict[str, Any]) -> go.Figure:
     tags = list(class_metrics.keys())
     fig = go.Figure()
     for stage, name, color in (("clean", "Clean Reference Score", "#3fb950"), ("fgsm", "FGSM Score", "#d29922"), ("pgd", "PGD Score", "#f85149")):
-        vals = [class_metrics[t].get(f"{stage}_acc") for t in tags]
+        vals = [class_metrics[t].get(f"{stage}_score_percent", class_metrics[t].get(f"{stage}_acc")) for t in tags]
         if any(v is not None for v in vals):
             fig.add_trace(go.Bar(x=tags, y=vals, name=name, marker=dict(color=color)))
     fig.update_layout(
@@ -384,8 +388,8 @@ def plot_class_weakness_chart(class_metrics: Dict[str, Any]) -> go.Figure:
 def plot_tag_survival_matrix(class_metrics: Dict[str, Any]) -> go.Figure:
     """Heatmap: score of each baseline tag at every measured stage (hover shows whether it stayed active)."""
     tags = list(class_metrics.keys())
-    cols = [(k, n) for k, n in _STAGE_COLS if any(class_metrics[t].get(f"{k}_acc") is not None for t in tags)]
-    z = [[class_metrics[t].get(f"{k}_acc") for k, _ in cols] for t in tags]
+    cols = [(k, n) for k, n in _STAGE_COLS if any(class_metrics[t].get(f"{k}_score_percent", class_metrics[t].get(f"{k}_acc")) is not None for t in tags)]
+    z = [[class_metrics[t].get(f"{k}_score_percent", class_metrics[t].get(f"{k}_acc")) for k, _ in cols] for t in tags]
     status = [["active" if class_metrics[t].get(f"{k}_active") else "lost (below RAM++ threshold)" for k, _ in cols] for t in tags]
     fig = go.Figure(data=go.Heatmap(
         z=z, x=[n for _, n in cols], y=tags, customdata=status, colorscale="Viridis", zmin=0, zmax=100,
@@ -542,6 +546,12 @@ def render_red_team_mission_lab():
         selected_run_label = st.selectbox("Select Mission Run to Replay & Audit:", list(run_options.keys()))
         run_data = run_options[selected_run_label]
         is_replay = True
+        if "worst_tag_preservation_rate" not in (run_data.get("final_assessment") or {}):
+            st.warning(
+                "Legacy audit: accuracy/ASR fields may contain baseline-tag retention or loss, "
+                "not ground-truth accuracy or image-level attack success; unrun results may be placeholders. "
+                "Re-run for corrected provenance."
+            )
         with st.sidebar:
             st.markdown("### Recorded investigation")
             st.caption(str(run_data.get("run_id", "Unknown run")))
@@ -701,8 +711,8 @@ def render_red_team_mission_lab():
     budget_used = assessment.get("budget_consumed", 0)
     budget_total = assessment.get("budget_allocated", 0)
     overall_status = str(assessment.get("overall_status") or "UNKNOWN")
-    worst_pres = assessment.get("worst_adversarial_accuracy")      # % of baseline tags preserved (worst case)
-    peak_disruption = assessment.get("max_attack_success_rate")    # % of baseline tags lost (peak)
+    worst_pres = assessment.get("worst_tag_preservation_rate", assessment.get("worst_adversarial_accuracy"))
+    peak_disruption = assessment.get("max_tag_loss_rate", assessment.get("max_attack_success_rate"))
     cur_sample = detailed_samples[0] if detailed_samples else {}
     aborted = overall_status == "INTEGRITY_FAILED"
 
@@ -784,7 +794,7 @@ def render_red_team_mission_lab():
     if atk_kind:
         kept = cur_sample.get(f"{atk_kind}_tags_kept")
         lost = cur_sample.get(f"{atk_kind}_tags_lost")
-        pres_pct = cur_sample.get(f"{atk_kind}_confidence")
+        pres_pct = cur_sample.get(f"{atk_kind}_tag_preservation_percent", cur_sample.get(f"{atk_kind}_confidence"))
         disrupted = bool(lost)
         sel_text = (f"Image 1: {fname_short} · Clean: {baseline_count} tags · {atk_label}: {kept}/{baseline_count} kept "
                     f"({'💥 TAGS DISRUPTED' if disrupted else 'TAGS PRESERVED'})")
@@ -861,7 +871,7 @@ def render_red_team_mission_lab():
                     chip, color, cur_sample.get(f"{kind}_img_b64", ""),
                     f"{cur_sample.get(f'{kind}_tags_kept')}/{baseline_count} tags kept",
                     f"Measured L∞: {cur_sample.get(f'{kind}_l_inf', 0.0):.4f}",
-                    f"Tag preservation: {cur_sample.get(f'{kind}_confidence', 0.0):.2f}%",
+                    f"Tag preservation: {cur_sample.get(f'{kind}_tag_preservation_percent', cur_sample.get(f'{kind}_confidence')):.2f}%",
                     "#f85149" if lost_n else "#3fb950",
                 )
 

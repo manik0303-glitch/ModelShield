@@ -114,6 +114,12 @@ def _load_ram_model():
         vit="swin_l",
         threshold=settings["tag_threshold"],
     )
+    model.model_metadata = {
+        **MODEL_METADATA,
+        "checkpoint": str(_CHECKPOINT),
+        "checkpoint_source": "Configured local checkpoint; provenance not independently verified at runtime",
+        "is_pretrained": None,
+    }
     model.eval()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     try:

@@ -199,6 +199,19 @@ class EvaluationMetadata:
         return asdict(self)
 
 
+def _normalize_gradient_masking_report(report: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if (
+        report
+        and report.get("status") == "NO_STRONG_SIGNAL"
+        and report.get("summary") == "RAM++ vision-language evaluation normal"
+    ):
+        return {
+            "status": "NOT_RUN",
+            "summary": "Legacy RAM++ snapshot recorded a placeholder, not a gradient-masking diagnostic.",
+        }
+    return report
+
+
 @dataclass
 class EvaluationSnapshot:
     """Standardized snapshot containing evaluation metrics, metadata, and optional diagnostic checks."""
@@ -222,7 +235,9 @@ class EvaluationSnapshot:
             metadata=metadata,
             metrics=metrics,
             trust_flag=data.get("trust_flag") if isinstance(data.get("trust_flag"), dict) else None,
-            gradient_masking=data.get("gradient_masking") if isinstance(data.get("gradient_masking"), dict) else None,
+            gradient_masking=_normalize_gradient_masking_report(
+                data.get("gradient_masking") if isinstance(data.get("gradient_masking"), dict) else None
+            ),
             raw_checks=data.get("raw_checks") if isinstance(data.get("raw_checks"), dict) else None,
             semantic_consistency=data.get("semantic_consistency") if isinstance(data.get("semantic_consistency"), dict) else None,
         )
@@ -476,6 +491,14 @@ def validate_snapshot_integrity(
     )
 
     if task_type in (TaskType.IMAGE_TAGGING.value, TaskType.RAM_TAGGING.value, "tagging"):
+        if isinstance(meta.extra, dict) and (
+            meta.extra.get("perturbation_evaluated") is False
+            or ("perturbation_evaluated" not in meta.extra and meta.extra.get("adversarial_evaluated") is False)
+        ):
+            errors.append(
+                f"{role_name} RAM++ snapshot has no perturbation evaluation; "
+                "clean-only values cannot be used as robustness metrics."
+            )
         # 1. Require clean_map or primary RAM++ metric
         primary_tagging_keys = {"clean_map", "mean_jaccard_similarity", "tag_agreement_rate", "semantic_consistency"}
         if not any(k in metrics for k in primary_tagging_keys):
@@ -598,6 +621,19 @@ def validate_evaluation_conditions(
             f"Perturbation budget (epsilon) mismatch: Baseline={base_meta.epsilon:.6f}, "
             f"Candidate={cand_meta.epsilon:.6f} (tolerance={thresholds.epsilon_tolerance})."
         )
+
+    for key, label in (
+        ("dataset_sha256", "Dataset content fingerprint"),
+        ("perturbation_method", "Perturbation method"),
+        ("perturbation_seed_rule", "Perturbation seed rule"),
+    ):
+        base_value = base_meta.extra.get(key) if isinstance(base_meta.extra, dict) else None
+        cand_value = cand_meta.extra.get(key) if isinstance(cand_meta.extra, dict) else None
+        if base_value is not None or cand_value is not None:
+            matched = base_value is not None and cand_value is not None and base_value == cand_value
+            audit[key] = {"baseline": base_value, "candidate": cand_value, "matched": matched}
+            if not matched:
+                mismatches.append(f"{label} mismatch or missing provenance: Baseline={base_value!r}, Candidate={cand_value!r}.")
 
     # Tag vocabulary compatibility (when specified in either snapshot)
     b_vocab = base_meta.tag_vocabulary_name or (base_meta.extra.get("tag_vocabulary_name") if isinstance(base_meta.extra, dict) else None) or (base_meta.extra.get("vocabulary") if isinstance(base_meta.extra, dict) else None)
@@ -881,11 +917,12 @@ def evaluate_gradient_masking_result(
 ) -> Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]:
     """
     Evaluates candidate gradient-masking diagnostic results schema:
-      status: "NO_STRONG_SIGNAL" | "WARNING" | "INCONCLUSIVE" | "ERROR"
+      status: "NO_STRONG_SIGNAL" | "WARNING" | "INCONCLUSIVE" | "NOT_RUN" | "ERROR"
       summary: str
       warning_reasons: list
     Missing diagnostic is NOT reported as passed.
     """
+    gradient_masking = _normalize_gradient_masking_report(gradient_masking)
     if gradient_masking is None:
         return None, None, None
 
@@ -907,6 +944,9 @@ def evaluate_gradient_masking_result(
         else:
             return None, msg, assessment
 
+    elif status == "NOT_RUN":
+        return None, f"Candidate gradient-masking diagnostics were not run: {summary}", assessment
+
     elif status == "INCONCLUSIVE":
         if warn_on_inconclusive:
             msg = f"Candidate gradient-masking diagnostics were inconclusive: {summary}"
@@ -923,6 +963,40 @@ def evaluate_gradient_masking_result(
     else:
         msg = f"Candidate has unknown gradient-masking status '{status}': {summary}"
         return None, msg, assessment
+
+
+def model_provenance_warnings(snapshot: EvaluationSnapshot, label: str) -> List[str]:
+    """Describe known demonstrations and unknown RAM++ output provenance."""
+    meta = snapshot.metadata
+    extra = meta.extra if isinstance(meta.extra, dict) else {}
+    mode = extra.get("model_output_mode")
+    checkpoint = str(extra.get("checkpoint_name", "")).lower()
+    name = meta.model_name.lower()
+    warnings = []
+    if mode == "simulated_tag_drop" or (
+        mode is None and ("simulated" in checkpoint or "simulated" in name)
+    ):
+        warnings.append(
+            f"{label} uses simulated tag dropping: this is a controlled demonstration, "
+            "not a separately trained model or evidence of real model degradation."
+        )
+    elif mode is None and (
+        meta.task_type == TaskType.RAM_TAGGING.value
+        or meta.evaluation_protocol == "ram_standard_384"
+    ):
+        warnings.append(
+            f"{label} snapshot lacks model-output provenance; whether it is a "
+            "demonstration cannot be verified."
+        )
+    elif mode is not None and mode != "unmodified_model_output":
+        warnings.append(f"{label} snapshot has unknown model-output mode {mode!r}.")
+    if extra.get("comparison_mode") == "self_consistency" or (
+        extra.get("comparison_mode") is None and "selfconsistency" in name
+    ):
+        warnings.append(
+            f"{label} is a self-consistency demonstration, not an independent candidate comparison."
+        )
+    return warnings
 
 
 def evaluate_regression_gate(
@@ -944,6 +1018,10 @@ def evaluate_regression_gate(
     # 1. Snapshot integrity validation
     b_ok, b_errs, base_snap = validate_snapshot_integrity(baseline_snapshot, "Baseline")
     c_ok, c_errs, cand_snap = validate_snapshot_integrity(candidate_snapshot, "Candidate")
+
+    for label, snapshot in (("Baseline", base_snap), ("Candidate", cand_snap)):
+        if snapshot is not None:
+            warnings.extend(model_provenance_warnings(snapshot, label))
 
     if not b_ok:
         failures.extend([f"Baseline Snapshot Integrity Failure: {e}" for e in b_errs])
@@ -985,6 +1063,26 @@ def evaluate_regression_gate(
             f"Samples: {base_snap.metadata.num_samples}, Epsilon: {base_snap.metadata.epsilon:.6f})"
         )
 
+    if cand_snap.metadata.task_type in (TaskType.RAM_TAGGING.value, TaskType.IMAGE_TAGGING.value):
+        extra = cand_snap.metadata.extra if isinstance(cand_snap.metadata.extra, dict) else {}
+        base_extra = base_snap.metadata.extra if isinstance(base_snap.metadata.extra, dict) else {}
+        method = extra.get("perturbation_method")
+        if method == "seeded_random_sign_noise_v1":
+            warnings.append(
+                "RAM++ perturbations are seeded random sign noise, not an adversarial attack; "
+                "these scores measure noise stability, not adversarial robustness."
+            )
+        elif cand_snap.metadata.evaluation_protocol == "ram_standard_384" and method is None:
+            warnings.append(
+                "Legacy RAM++ snapshot lacks perturbation provenance; adversarial robustness is not established."
+            )
+        if (
+            cand_snap.metadata.evaluation_protocol == "ram_standard_384"
+            and not extra.get("dataset_sha256")
+            and not base_extra.get("dataset_sha256")
+        ):
+            warnings.append("Legacy RAM++ snapshots lack image-content fingerprints; matching images cannot be verified.")
+
     # 3. Candidate trust checks validation
     tc_fail, tc_warn, tc_assessment = evaluate_trust_checks_result(
         cand_snap.trust_flag, thresholds.require_trust_checks_pass
@@ -1006,7 +1104,7 @@ def evaluate_regression_gate(
         failures.append(gm_fail)
     if gm_warn:
         warnings.append(gm_warn)
-    if cand_snap.gradient_masking and not gm_fail and not gm_warn:
+    if gm_assessment and gm_assessment["status"] == "NO_STRONG_SIGNAL":
         passed_checks.append("Candidate passed gradient-masking diagnostics (NO_STRONG_SIGNAL).")
 
     # 4.5. Candidate semantic consistency validation (RAM++)
@@ -1181,11 +1279,12 @@ def export_gate_report_markdown(result: RegressionGateResult) -> str:
             "",
             "| Category | Metrics | What it measures |",
             "|---|---|---|",
-            "| **A — Intra-model robustness** | `mean_jaccard_similarity`, `mean_tag_retention_rate`, `tag_agreement_rate`, `tags_lost_per_image`, `new_tags_per_image`, `semantic_consistency` | Clean ↔ adversarial tag overlap *within* one model snapshot |",
+            "| **A — Intra-model stability** | `mean_jaccard_similarity`, `mean_tag_retention_rate`, `tag_agreement_rate`, `tags_lost_per_image`, `new_tags_per_image`, `semantic_consistency` | Clean ↔ perturbed tag overlap *within* one model snapshot; see perturbation provenance |",
             "| **B — Inter-model regression** | Δ of all Category A metrics, `avg_tags_detected`, `mean_latency_ms` | Candidate vs Baseline on the same benchmark (this gate's verdict) |",
-            "| **C — Semantic quality vs GT** | `mean_precision_vs_gt`, `mean_recall_vs_gt`, `mean_f1_vs_gt`, `subject_recall_rate` | Whether the model correctly identifies the primary image subject (benchmark only) |",
+            "| **C - Class-synonym smoke check** | `class_synonym_match_precision`, `class_synonym_match_recall`, `class_synonym_match_f1`, `subject_recall_rate` | Partial class-synonym overlap on verified CIFAR-10 benchmark images only (not full P/R/accuracy) |",
             "",
-            "> **Note:** Category A metrics default to 100 % when `evaluate_adversarial=False`. "
+            "> **Note:** Current live RAM++ regression uses seeded random noise, not an adversarial attack; "
+            "clean-only runs do not report Category A metrics. "
             "Category C metrics require the built-in CIFAR-10 benchmark dataset and are **not** "
             "compared cross-model by the regression gate.",
         ])

@@ -1,4 +1,5 @@
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 import torch
@@ -6,6 +7,16 @@ from streamlit.testing.v1 import AppTest
 
 
 APP_PATH = Path(__file__).resolve().parents[1] / "app.py"
+
+
+@pytest.fixture
+def simulation_demo_images(tmp_path, monkeypatch):
+    from PIL import Image
+
+    demo_dir = tmp_path / "ram-plus" / "upstream" / "images" / "demo"
+    demo_dir.mkdir(parents=True)
+    Image.new("RGB", (32, 32), color=(255, 0, 0)).save(demo_dir / "demo1.jpg")
+    monkeypatch.setenv("MODELSHIELD_RAM_PLUS_ROOT", str(tmp_path / "ram-plus"))
 
 
 def test_dashboard_exposes_ram_and_cifar_workspaces():
@@ -18,6 +29,39 @@ def test_dashboard_exposes_ram_and_cifar_workspaces():
     assert "Test CIFAR-10 Dataset" in workspaces
     assert "Model Security Regression Gate" in workspaces
     assert "Defense Verification Lab" in workspaces
+
+
+def test_regression_workspace_defaults_to_ram_and_discloses_noise():
+    app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+    app.sidebar.radio[0].set_value("Model Security Regression Gate").run(timeout=60)
+    assert not app.exception
+    assert app.radio(key="reg_gate_model_family").value == "Image Tagging (RAM++)"
+    assert app.selectbox(key="ram_live_dataset_source").value == "Custom Local Directory"
+    assert any("random sign noise" in item.value and "No FGSM or PGD" in item.value for item in app.info)
+
+
+def test_saved_baseline_cannot_be_used_as_live_demo_model():
+    app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+    app.sidebar.radio[0].set_value("Model Security Regression Gate").run(timeout=60)
+    app.radio(key="ram_live_base_option").set_value("Reuse Active / Saved Baseline Snapshot").run(timeout=60)
+    assert not app.exception
+    assert app.button(key="ram_btn_run_live_eval").disabled
+    assert any("saved snapshot does not contain its model" in warning.value for warning in app.warning)
+
+
+def test_loaded_simulated_snapshot_is_identified_before_running_gate():
+    from evaluation.regression_gate import EvaluationMetadata, EvaluationSnapshot
+    app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+    app.session_state["gate_ram_candidate_snapshot"] = EvaluationSnapshot(
+        metadata=EvaluationMetadata(
+            model_name="Custom candidate", task_type="ram_tagging",
+            extra={"model_output_mode": "simulated_tag_drop"},
+        ),
+        metrics={},
+    )
+    app.sidebar.radio[0].set_value("Model Security Regression Gate").run(timeout=60)
+    assert not app.exception
+    assert any("Candidate uses simulated tag dropping" in warning.value for warning in app.warning)
 
 
 @pytest.mark.parametrize(
@@ -36,19 +80,53 @@ def test_integrated_workspace_can_open_without_loading_a_model(workspace, headin
     assert any(heading in header.value for header in app.header)
 
 
+@pytest.mark.parametrize(
+    ("workspace", "button_label"),
+    [
+        ("Dataset Tagging Robustness", "Run Multi-Label Evaluation & Diagnostics"),
+        ("Gradient Masking Lab", "Run RAM++ Simulation"),
+    ],
+)
+def test_missing_ram_checkpoint_is_reported_without_crashing(
+    workspace, button_label, tmp_path, monkeypatch, simulation_demo_images
+):
+    monkeypatch.setenv("MODELSHIELD_RAM_PLUS_CHECKPOINT", str(tmp_path / "missing.pth"))
+    app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+    app.sidebar.radio[0].set_value(workspace).run(timeout=60)
+
+    if workspace == "Dataset Tagging Robustness":
+        import json
+        from PIL import Image
+        img_dir = tmp_path / "imgs"
+        img_dir.mkdir()
+        Image.new("RGB", (32, 32), color=(255, 0, 0)).save(img_dir / "img1.png")
+        ann_path = tmp_path / "annotations.json"
+        ann_path.write_text(json.dumps({"img1.png": ["a"]}), encoding="utf-8")
+        app.text_input(key="ds_annotation_path").set_value(str(ann_path)).run(timeout=60)
+        app.text_input(key="ds_image_dir").set_value(str(img_dir)).run(timeout=60)
+        app.checkbox(key="ds_annotations_confirmed").set_value(True).run(timeout=60)
+
+    assert not app.exception
+    next(button for button in app.button if button.label == button_label).click().run(timeout=60)
+
+    assert not app.exception
+    assert any("checkpoint not found" in error.value for error in app.error)
+    assert any("install.ps1" in error.value for error in app.error)
+
+
 def test_cifar_snapshot_remains_available_after_navigation():
     app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-    images = torch.zeros(2, 3, 32, 32)
-    predictions = torch.tensor([0, 1])
+    images = torch.zeros(8, 3, 32, 32)
+    predictions = torch.tensor([0, 1] * 4)
     results = {
-        "total_images": 2,
+        "total_images": 8,
         "clean_accuracy": 100.0,
         "fgsm_accuracy": 100.0,
         "pgd_accuracy": 100.0,
         "fgsm_attack_success_rate": 0.0,
         "pgd_attack_success_rate": 0.0,
         "worst_case_attack_success_rate": 0.0,
-        "initially_correct_count": 2,
+        "initially_correct_count": 8,
         "worst_case_fooled_count": 0,
         "clean_predictions": predictions,
         "fgsm_predictions": predictions,
@@ -68,15 +146,53 @@ def test_cifar_snapshot_remains_available_after_navigation():
 
     app.sidebar.radio[0].set_value("Test CIFAR-10 Dataset").run(timeout=60)
     assert not app.exception
+    assert any("different settings" in item.value for item in app.info)
+    assert not any(metric.label == "Clean accuracy" for metric in app.metric)
+    app.sidebar.selectbox[0].set_value(8).run(timeout=60)
+    app.slider(key="dataset_epsilon_slider").set_value(4).run(timeout=60)
+    app.slider(key="dataset_pgd_steps_slider").set_value(3).run(timeout=60)
     app.button(key="btn_save_cifar_baseline").click().run(timeout=60)
     assert not app.exception
 
     snapshot = app.session_state["gate_baseline_snapshot"]
     assert snapshot.metadata.dataset_name == "CIFAR-10"
-    assert snapshot.metadata.num_samples == 2
+    assert snapshot.metadata.num_samples == 8
+    app.session_state["gm_diag_results"] = {
+        "status": "INCONCLUSIVE", "summary": "Test", "signals": {}, "limitations": []
+    }
+    app.session_state["gm_diag_config"] = (8, True)
+    app.run(timeout=60)
+    assert not app.exception
+    app.checkbox(key="gm_include_random_search").set_value(False).run(timeout=60)
+    assert not app.exception
+    assert "gm_diag_results" not in app.session_state
     app.sidebar.radio[0].set_value("Model Security Regression Gate").run(timeout=60)
     assert not app.exception
-    assert app.session_state["gate_baseline_snapshot"].metadata.num_samples == 2
+    assert app.session_state["gate_baseline_snapshot"].metadata.num_samples == 8
+
+
+def test_defense_results_are_hidden_when_settings_change():
+    app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+    app.sidebar.radio[0].set_value("Defense Verification Lab").run(timeout=60)
+    metrics = {
+        "clean_accuracy": 80.0,
+        "fgsm_accuracy": 60.0,
+        "pgd_accuracy": 50.0,
+        "fgsm_attack_success_rate": 25.0,
+        "pgd_attack_success_rate": 37.5,
+    }
+    app.session_state["defense_results"] = {"Original": metrics, "Quantization": metrics}
+    app.session_state["defense_settings"] = {
+        "levels": 16, "epsilon": 8 / 255, "pgd_steps": 3, "sample_count": 8
+    }
+    app.run(timeout=60)
+    assert not app.exception
+    assert any(item.label == "Original Clean Accuracy" for item in app.metric)
+
+    app.slider(key="defense_pgd_steps").set_value(4).run(timeout=60)
+    assert not app.exception
+    assert any("different settings" in item.value for item in app.info)
+    assert not any(item.label == "Original Clean Accuracy" for item in app.metric)
 
 
 def test_ram_gate_displays_configured_checkpoint(tmp_path, monkeypatch):
@@ -90,3 +206,214 @@ def test_ram_gate_displays_configured_checkpoint(tmp_path, monkeypatch):
 
     assert not app.exception
     assert any(str(checkpoint) in item.value for item in app.success)
+
+
+def test_simulation_displays_provenance_and_invalidates_changed_settings(simulation_demo_images):
+    app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+    app.sidebar.radio[0].set_value("Gradient Masking Lab").run(timeout=60)
+    app.sidebar.radio[1].set_value("Fast Diagnostic Simulation (Offline Mock)").run(timeout=60)
+    assert any("Offline mock demonstration" in item.value for item in app.warning)
+    app.slider[-1].set_value(2).run(timeout=60)
+    app.button[0].click().run(timeout=240)
+
+    assert not app.exception
+    assert any("randomly initialized mock" in item.value for item in app.warning)
+    assert any("input:" in item.value and "quantization:" in item.value for item in app.caption)
+    assert app.session_state["ram_sim_out"]
+
+    result = app.session_state["ram_sim_out"]
+    for attack in result["measurements"]["attacks"].values():
+        attack["asr"] = None
+    result["measurements"]["gradient_checks"]["ordinary_gradient_norm"] = None
+    result["measurements"]["gradient_checks"]["bpda_gradient_norm"] = None
+    result["detector_result"]["signals"] = {}
+    app.session_state["ram_sim_out"] = result
+    app.run(timeout=60)
+    assert not app.exception
+    assert all(metric.value == "Not available" for metric in app.metric[:3])
+    assert any("comparison is unavailable" in item.value for item in app.info)
+
+    app.sidebar.radio[1].set_value("Full RAM++ Swin-Large Backbone (3.0 GB)").run(timeout=60)
+    assert not app.exception
+    assert "ram_sim_out" not in app.session_state
+
+
+def test_simulation_without_images_does_not_load_model_or_generate_noise(tmp_path):
+    import config
+    paths = dict(config.get_ram_plus_paths())
+    paths["ram_root"] = tmp_path
+    with patch("config.get_ram_plus_paths", return_value=paths), patch(
+        "model.load_model.load_ram_plus_mock_model"
+    ) as mock_load:
+        app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+        app.sidebar.radio[0].set_value("Gradient Masking Lab").run(timeout=60)
+        app.sidebar.radio[1].set_value("Fast Diagnostic Simulation (Offline Mock)").run(timeout=60)
+        app.button[0].click().run(timeout=60)
+        assert not app.exception
+        assert any("No input images are available" in item.value for item in app.error)
+        assert "ram_sim_out" not in app.session_state
+        mock_load.assert_not_called()
+
+
+def test_dataset_workspace_reports_missing_dataset_and_refuses_synthetic_fallback():
+    class ReferenceModel(torch.nn.Module):
+        def forward(self, images):
+            return torch.ones(images.shape[0], 2, device=images.device)
+
+    model = ReferenceModel()
+    with patch("model.load_model.load_ram_plus_model", return_value=(
+        model, torch.device("cpu"), ["a", "b"], torch.tensor([0.5, 0.5]), None
+    )) as mock_load, patch("attacks.ensemble.evaluate_attack_ensemble") as mock_eval:
+        app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+        app.sidebar.radio[0].set_value("Dataset Tagging Robustness").run(timeout=60)
+        assert any("Annotated dataset unavailable" in w.value for w in app.warning)
+
+        app.button[0].click().run(timeout=60)
+        assert not app.exception
+        assert any("synthetic" in err.value.lower() and "disabled" in err.value.lower() for err in app.error)
+        mock_load.assert_not_called()
+        mock_eval.assert_not_called()
+
+
+def test_dataset_workspace_loads_tagged_dataset_and_uses_true_labels(tmp_path):
+    import json
+    from PIL import Image
+    from torchvision import transforms
+
+    img_dir = tmp_path / "imgs"
+    img_dir.mkdir()
+    Image.new("RGB", (32, 32), color=(255, 0, 0)).save(img_dir / "img1.png")
+    Image.new("RGB", (32, 32), color=(0, 255, 0)).save(img_dir / "img2.png")
+    ann_path = tmp_path / "annotations.json"
+    ann_path.write_text(
+        json.dumps({"img1.png": ["a"], "img2.png": ["b"]}),
+        encoding="utf-8",
+    )
+
+    class ReferenceModel(torch.nn.Module):
+        def forward(self, images):
+            return torch.ones(images.shape[0], 2, device=images.device)
+
+    model = ReferenceModel()
+    transform = transforms.Compose([transforms.Resize((384, 384)), transforms.ToTensor()])
+    captured = {}
+
+    def fake_eval(**kwargs):
+        captured["labels"] = kwargs["labels"].detach().cpu()
+        return {
+            "clean_accuracy": 50.0,
+            "fgsm_accuracy": 50.0,
+            "pgd_accuracy": 0.0,
+            "worst_case_attack_success_rate": 100.0,
+            "fgsm_attack_success_rate": 0.0,
+            "pgd_attack_success_rate": 100.0,
+        }
+
+    diagnostic = {"status": "INCONCLUSIVE", "summary": "Test", "signals": {}}
+    with patch("model.load_model.load_ram_plus_model", return_value=(
+        model, torch.device("cpu"), ["a", "b"], torch.tensor([0.5, 0.5]), transform
+    )), patch("attacks.ensemble.evaluate_attack_ensemble", side_effect=fake_eval), patch(
+        "evaluation.gradient_masking.analyze_gradient_masking", return_value=diagnostic
+    ):
+        app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+        app.sidebar.radio[0].set_value("Dataset Tagging Robustness").run(timeout=60)
+        app.text_input(key="ds_annotation_path").set_value(str(ann_path)).run(timeout=60)
+        app.text_input(key="ds_image_dir").set_value(str(img_dir)).run(timeout=60)
+        app.number_input(key="ds_max_samples").set_value(4).run(timeout=60)
+        assert any("Up to 2 sample(s)" in item.value for item in app.info)
+        assert any("unlisted vocabulary tags are treated as negatives" in item.value.lower() for item in app.info)
+        app.checkbox(key="ds_annotations_confirmed").set_value(True).run(timeout=60)
+
+        app.button[0].click().run(timeout=60)
+
+        assert not app.exception
+        assert captured["labels"].tolist() == [[1.0, 0.0], [0.0, 1.0]]
+        assert any(metric.label == "Clean Exact-Match Accuracy" for metric in app.metric)
+        assert not any("Self-Agreement" in metric.label for metric in app.metric)
+        prov = app.session_state["ram_diag_results"]["provenance"]
+        assert prov["loaded_sample_count"] == 2
+        assert prov["dataset_total_samples"] == 2
+        assert prov["annotation_completeness_confirmed"] is True
+        assert "unlisted" in prov["annotation_limitation"].lower()
+        assert "TaggedImageDataset" in prov["reference"]
+
+        # In-place annotation JSON change must invalidate stale results
+        ann_path.write_text(
+            json.dumps({"img1.png": ["b"], "img2.png": ["a"]}),
+            encoding="utf-8",
+        )
+        app.run(timeout=60)
+        assert not app.exception
+        assert "ram_eval_results" not in app.session_state
+        assert "ram_diag_results" not in app.session_state
+        assert not app.checkbox(key="ds_annotations_confirmed").value
+
+        # Re-run and verify in-place image content change also invalidates stale results
+        app.checkbox(key="ds_annotations_confirmed").set_value(True).run(timeout=60)
+        app.button[0].click().run(timeout=60)
+        assert "ram_eval_results" in app.session_state
+        Image.new("RGB", (32, 32), color=(12, 34, 56)).save(img_dir / "img1.png")
+        app.run(timeout=60)
+        assert not app.exception
+        assert "ram_eval_results" not in app.session_state
+        assert not app.checkbox(key="ds_annotations_confirmed").value
+
+
+def test_dataset_workspace_requires_annotation_confirmation_and_handles_zero_clean_correct(tmp_path):
+    import json
+    from PIL import Image
+    from torchvision import transforms
+
+    img_dir = tmp_path / "imgs"
+    img_dir.mkdir()
+    Image.new("RGB", (32, 32), color=(255, 0, 0)).save(img_dir / "img1.png")
+    ann_path = tmp_path / "annotations.json"
+    ann_path.write_text(json.dumps({"img1.png": ["a"]}), encoding="utf-8")
+
+    class ReferenceModel(torch.nn.Module):
+        def forward(self, images):
+            return torch.ones(images.shape[0], 2, device=images.device)
+
+    model = ReferenceModel()
+    transform = transforms.Compose([transforms.Resize((384, 384)), transforms.ToTensor()])
+    captured_diag = {}
+
+    def fake_eval(**kwargs):
+        return {
+            "clean_accuracy": 0.0,
+            "fgsm_accuracy": 0.0,
+            "pgd_accuracy": 0.0,
+            "worst_case_attack_success_rate": None,
+            "fgsm_attack_success_rate": None,
+            "pgd_attack_success_rate": None,
+        }
+
+    def fake_diag(**kwargs):
+        captured_diag.update(kwargs)
+        return {"status": "INCONCLUSIVE", "summary": "No clean-correct", "signals": {}}
+
+    with patch("model.load_model.load_ram_plus_model", return_value=(
+        model, torch.device("cpu"), ["a", "b"], torch.tensor([0.5, 0.5]), transform
+    )) as mock_load, patch("attacks.ensemble.evaluate_attack_ensemble", side_effect=fake_eval), patch(
+        "evaluation.gradient_masking.analyze_gradient_masking", side_effect=fake_diag
+    ):
+        app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+        app.sidebar.radio[0].set_value("Dataset Tagging Robustness").run(timeout=60)
+        app.text_input(key="ds_annotation_path").set_value(str(ann_path)).run(timeout=60)
+        app.text_input(key="ds_image_dir").set_value(str(img_dir)).run(timeout=60)
+
+        # Unconfirmed annotations must fail safely without loading the 3GB model
+        app.button[0].click().run(timeout=60)
+        assert not app.exception
+        assert any("explicitly confirm" in err.value.lower() for err in app.error)
+        mock_load.assert_not_called()
+
+        # Once confirmed, 0 clean-correct renders Unavailable without reusing batch rates
+        app.checkbox(key="ds_annotations_confirmed").set_value(True).run(timeout=60)
+        app.button[0].click().run(timeout=60)
+        assert not app.exception
+        assert "baseline_pgd_asr" not in captured_diag
+        assert "baseline_fgsm_asr" not in captured_diag
+        asr_metrics = [m for m in app.metric if m.label == "Worst-Case Attack Success Rate"]
+        assert len(asr_metrics) == 1
+        assert "Unavailable" in asr_metrics[0].value

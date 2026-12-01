@@ -144,6 +144,63 @@ streamlit run app.py
 Open your browser to `http://localhost:8501`. In the left sidebar, navigate to:
 **`⚔️ Adaptive Red-Team Mission Lab`**
 
+The Gradient Masking Lab defaults to the real RAM++ model and requires the
+checkpoint and upstream code from the RAM++ setup above. For an offline
+demonstration, explicitly select **Fast Diagnostic Simulation (Offline Mock)**
+in its sidebar; its results do not describe the real RAM++ model. If no images
+are uploaded, the lab uses the installed upstream demo images. If those are
+unavailable, upload images; it does not substitute synthetic inputs.
+
+Gradient-masking reports are heuristic, not proof of robustness or of masking.
+All attack comparisons in a report are measured on its capped diagnostic batch,
+using the same clean-correct eligibility rule. Skipped checks make an otherwise
+clean report inconclusive. Gradient magnitudes depend on the loss scale and
+small batches can produce noisy rates. In the multi-label simulation, the
+detector uses the quantized model's clean predictions as reference labels, not
+ground truth; its random-start PGD is separate from the simulation's
+non-random-start attack measurements. The loss ray extends to 1.5 times the
+attack epsilon for visualization; points beyond epsilon are outside the
+attack budget.
+
+The Dataset Tagging Robustness workspace requires an explicit multi-label
+annotated dataset loaded via `TaggedImageDataset` (`annotations.json` + image
+directory) and has no synthetic random-noise fallback. JSON must map image
+filenames to lists of RAM++ vocabulary tags, for example
+`{"sample.jpg": ["dog", "grass"]}`. Every unlisted vocabulary tag is treated as
+absent, so exact-match accuracy is meaningful only if annotations are accurate
+and exhaustive across the vocabulary. The user must confirm this; the software
+cannot independently verify annotation truth or completeness.
+
+The RAM++ regression workspace defaults to a local image directory and also
+accepts uploaded image archives. The optional legacy CIFAR-10 image benchmark
+(`data/ram_benchmark/`) requires the official CIFAR-10
+`data/cifar-10-batches-py/data_batch_1`, checked against
+torchvision's published MD5 before loading. Persisted image pixels and metadata
+are checked against that batch; a self-declared manifest alone is not proof of
+origin. The batch must remain available for verification. Existing unverified
+images are preserved and are not used as the standard benchmark. The eight
+images provide only a class-synonym smoke check, not full multi-label accuracy.
+RAM++ regression evaluation does not run gradient-masking diagnostics
+and reports them as `NOT_RUN`; the gate warns rather than treating that check
+as passed. Its seeded random sign perturbation is **not an adversarial attack**:
+tag agreement and retention measure noise stability, not attack robustness or
+accuracy. Clean-only runs omit unmeasured stability scores, and empty tag sets
+do not count as perfect stability. Retention averages only over images with
+clean tags; Jaccard averages over images with a nonempty clean/noisy union.
+Snapshots record both sample counts. New snapshots include ordered image-content
+fingerprints and perturbation provenance; re-evaluate older snapshots when
+these are missing. Actual RAM++ FGSM/PGD attacks are available in the separate
+attack and dataset robustness workspaces.
+
+Regression self-comparisons and simulated tag-drop candidates are controlled
+demonstrations, not independent trained candidate models. New snapshots retain
+their demonstration provenance, and gate results and exports warn about it.
+Older snapshots without model-output provenance cannot establish whether a
+demonstration was used. Reusing a saved baseline snapshot requires a separately
+loaded candidate: a snapshot does not contain the original model. Provenance
+metadata describes the evaluation path; it does not independently verify the
+identity or training of an arbitrary model or uploaded snapshot.
+
 ---
 
 ## 🧪 Running the Test Suites

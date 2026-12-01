@@ -108,7 +108,12 @@ def _smoke_check_pipeline(
         grads = torch.autograd.grad(loss_g, x_for_grad, allow_unused=True)[0]
     except Exception as exc:
         grads = None
-    if grads is not None and grads.abs().max().item() > 1e-4:
+        errors.append(f"Ordinary gradient computation failed: {exc}")
+    if grads is None:
+        errors.append("Ordinary gradient was unavailable.")
+    elif not torch.isfinite(grads).all():
+        errors.append("Ordinary gradient contains non-finite values.")
+    elif grads.abs().max().item() > 1e-4:
         errors.append(
             "Ordinary gradient through hard quantization is unexpectedly large "
             f"(max |g| = {grads.abs().max().item():.2e}). "
@@ -133,7 +138,7 @@ def _smoke_check_pipeline(
         errors.append("BPDA backward produced None gradients (disconnected graph).")
     elif not torch.isfinite(bpda_grads).all():
         errors.append("BPDA gradients contain non-finite values.")
-    elif bpda_grads.abs().max().item() < 1e-9:
+    elif not torch.count_nonzero(bpda_grads).item():
         errors.append("BPDA gradients are all zero (straight-through may be broken).")
 
     return {"passed": len(errors) == 0, "errors": errors}
@@ -153,14 +158,14 @@ def _measure_ordinary_gradient_stats(
         else:
             loss = F.cross_entropy(out, labels.long())
         grads = torch.autograd.grad(loss, x_in, allow_unused=True)[0]
-    except Exception:
-        return {"norm": None, "near_zero_fraction": None, "finite": False}
+    except Exception as exc:
+        return {"norm": None, "near_zero_fraction": None, "finite": False, "error": str(exc)}
 
     if grads is None:
-        return {"norm": None, "near_zero_fraction": 1.0, "finite": True}
+        return {"norm": None, "near_zero_fraction": None, "finite": False, "error": "Input gradient is disconnected."}
 
     return {
-        "norm": _safe_float(grads.norm(p=2).item()),
+        "norm": float(grads.norm(p=2).item()) if torch.isfinite(grads).all() else None,
         "near_zero_fraction": _safe_float((grads.abs() < 1e-7).float().mean().item()),
         "finite": bool(torch.isfinite(grads).all().item()),
     }
@@ -182,14 +187,14 @@ def _measure_bpda_gradient_stats(
         else:
             loss = F.cross_entropy(out, labels.long())
         grads = torch.autograd.grad(loss, x_in, allow_unused=True)[0]
-    except Exception:
-        return {"norm": None, "near_zero_fraction": None, "finite": False}
+    except Exception as exc:
+        return {"norm": None, "near_zero_fraction": None, "finite": False, "error": str(exc)}
 
     if grads is None:
-        return {"norm": None, "near_zero_fraction": 1.0, "finite": True}
+        return {"norm": None, "near_zero_fraction": None, "finite": False, "error": "BPDA input gradient is disconnected."}
 
     return {
-        "norm": _safe_float(grads.norm(p=2).item()),
+        "norm": float(grads.norm(p=2).item()) if torch.isfinite(grads).all() else None,
         "near_zero_fraction": _safe_float((grads.abs() < 1e-7).float().mean().item()),
         "finite": bool(torch.isfinite(grads).all().item()),
     }
@@ -207,6 +212,7 @@ def _run_simulation_validator(
     bpda_asr: Optional[float],
     bpda_advantage_margin: float = 5.0,
     min_eligible: int = 2,
+    multi_label: bool = False,
 ) -> Dict[str, Any]:
     checks = []
     all_passed = True
@@ -224,8 +230,8 @@ def _run_simulation_validator(
     ord_nz = ord_grad_stats.get("near_zero_fraction")
     c2_pass = (
         ord_grad_stats.get("finite", False)
-        and (ord_norm is None or ord_norm < 1e-4)
-        and (ord_nz is None or ord_nz > 0.9)
+        and ord_norm is not None and ord_norm < 1e-4
+        and ord_nz is not None and ord_nz > 0.9
     )
     checks.append({
         "name": "ordinary_gradient_obscured",
@@ -241,13 +247,15 @@ def _run_simulation_validator(
 
     bpda_finite = bpda_grad_stats.get("finite", False)
     bpda_nz = bpda_grad_stats.get("near_zero_fraction", 1.0)
-    c3_pass = bpda_finite and (bpda_nz is None or bpda_nz < 0.9)
+    bpda_norm = bpda_grad_stats.get("norm")
+    c3_pass = bpda_finite and bpda_norm is not None and bpda_norm > 0.0
     checks.append({
         "name": "bpda_gradient_usable",
         "passed": c3_pass,
         "details": (
-            f"BPDA gradient finite={bpda_finite}, near-zero fraction={bpda_nz}. "
-            + ("BPDA gradients are usable." if c3_pass else "BPDA gradients are unavailable or zero.")
+            f"BPDA gradient finite={bpda_finite}, norm={bpda_norm}, near-zero fraction={bpda_nz}. "
+            + ("A nonzero BPDA gradient was measured; attack effectiveness is assessed separately."
+               if c3_pass else f"BPDA gradients are unavailable or zero. {bpda_grad_stats.get('error', '')}")
         ),
     })
     if not c3_pass:
@@ -255,12 +263,14 @@ def _run_simulation_validator(
 
     c4_pass = (sim_clean_acc is not None and sim_clean_acc > 0.0 and eligible_count >= min_eligible)
     checks.append({
-        "name": "clean_accuracy_acceptable",
+        "name": "eligible_samples_available" if multi_label else "clean_accuracy_acceptable",
         "passed": c4_pass,
         "details": (
-            f"Quantized pipeline clean accuracy = {sim_clean_acc}%, eligible samples = {eligible_count}. "
+            (f"Images with at least one quantized clean tag = {sim_clean_acc}%, eligible samples = {eligible_count}. "
+             if multi_label else
+             f"Quantized pipeline clean accuracy = {sim_clean_acc}%, eligible samples = {eligible_count}. ")
             + ("Sufficient samples for evaluation." if c4_pass
-               else "Too few clean-correct examples for a reliable evaluation.")
+               else "Too few eligible examples for a reliable evaluation.")
         ),
     })
     if not c4_pass:
@@ -354,7 +364,7 @@ def run_masking_simulation(
         "multi_label": multi_label,
     }
 
-    def _inconclusive(reason: str) -> Union[Dict[str, Any], Tuple[Dict[str, Any], Dict[str, torch.Tensor]]]:
+    def _inconclusive(reason: str, eligible_count: Optional[int] = None):
         payload = {
             "mode": "simulated_gradient_masking",
             "simulation_validation": {
@@ -365,14 +375,14 @@ def run_masking_simulation(
             "detector_result": {"status": "INCONCLUSIVE", "summary": reason, "signals": {}},
             "measurements": {
                 "sample_count": n,
-                "eligible_clean_correct_count": 0,
+                "eligible_sample_count": eligible_count,
                 "original_clean_accuracy": None,
                 "simulated_clean_accuracy": None,
                 "clean_accuracy_drop_percentage_points": None,
                 "attacks": {
-                    "fgsm": {"asr": None, "success_count": 0, "denominator": 0},
-                    "pgd": {"asr": None, "success_count": 0, "denominator": 0},
-                    "bpda_pgd": {"asr": None, "success_count": 0, "denominator": 0},
+                    "fgsm": {"asr": None, "success_count": None, "denominator": None},
+                    "pgd": {"asr": None, "success_count": None, "denominator": None},
+                    "bpda_pgd": {"asr": None, "success_count": None, "denominator": None},
                 },
                 "gradient_checks": {
                     "ordinary_gradient_norm": None,
@@ -390,8 +400,8 @@ def run_masking_simulation(
         if return_tensors:
             empty_bundle = {
                 "clean_images": imgs.detach().cpu(),
-                "pgd_images": imgs.detach().cpu(),
-                "bpda_images": imgs.detach().cpu(),
+                "pgd_images": None,
+                "bpda_images": None,
             }
             return payload, empty_bundle
         return payload
@@ -441,9 +451,12 @@ def run_masking_simulation(
 
     if eligible_count < min_eligible:
         return _inconclusive(
-            f"Only {eligible_count} samples correctly classified by quantized pipeline "
-            f"(minimum required: {min_eligible}). "
-            "Adjust quantization_levels or increase sample_cap."
+            (f"Only {eligible_count} samples have at least one quantized clean tag "
+             if multi_label else
+             f"Only {eligible_count} samples correctly classified by quantized pipeline ")
+            + f"(minimum required: {min_eligible}). "
+            "Adjust quantization_levels or increase sample_cap.",
+            eligible_count=eligible_count,
         )
 
     # Gradient comparison
@@ -540,7 +553,7 @@ def run_masking_simulation(
             "pgd_preds_bin": pgd_preds[idx].detach().cpu().tolist() if multi_label else int(pgd_preds[idx].item()),
             "bpda_preds_bin": bpda_preds[idx].detach().cpu().tolist() if multi_label else int(bpda_preds[idx].item()),
             "target_labels_bin": lbls[idx].detach().cpu().tolist() if multi_label else int(lbls[idx].item()),
-            "clean_correct": clean_match,
+            "eligible_for_attack_success": clean_match,
             "pgd_fooled": pgd_fool,
             "bpda_fooled": bpda_fool,
             "max_linf": round(max_linf, 5),
@@ -548,10 +561,7 @@ def run_masking_simulation(
 
     measurements = {
         "sample_count": n,
-        "eligible_clean_correct_count": eligible_count,
-        "original_clean_accuracy": orig_clean_acc,
-        "simulated_clean_accuracy": sim_clean_acc,
-        "clean_accuracy_drop_percentage_points": clean_acc_drop,
+        "eligible_sample_count": eligible_count,
         "attacks": {
             "fgsm": {
                 "asr": fgsm_asr,
@@ -574,10 +584,25 @@ def run_masking_simulation(
             "ordinary_near_zero_fraction": ord_grad_stats.get("near_zero_fraction"),
             "bpda_gradient_norm": bpda_grad_stats.get("norm"),
             "bpda_gradient_finite": bpda_grad_stats.get("finite", False),
+            "ordinary_gradient_error": ord_grad_stats.get("error"),
+            "bpda_gradient_error": bpda_grad_stats.get("error"),
         },
         "trust_attestation": attestation,
         "sample_audits": sample_audits,
     }
+    if multi_label:
+        measurements.update({
+            "original_nonempty_tag_rate": orig_clean_acc,
+            "quantized_nonempty_tag_rate": sim_clean_acc,
+            "nonempty_tag_rate_drop_percentage_points": clean_acc_drop,
+        })
+    else:
+        measurements.update({
+            "eligible_clean_correct_count": eligible_count,
+            "original_clean_accuracy": orig_clean_acc,
+            "simulated_clean_accuracy": sim_clean_acc,
+            "clean_accuracy_drop_percentage_points": clean_acc_drop,
+        })
 
     # Internal reference to tensors for interactive UI rendering (not in serializable measurements dict)
     tensors_bundle = {
@@ -588,22 +613,31 @@ def run_masking_simulation(
 
     # Phase E: Run detector
     try:
+        detector_images = imgs[sim_clean_correct] if multi_label else imgs
+        detector_labels = sim_preds[sim_clean_correct] if multi_label else lbls
         detector_result = analyze_gradient_masking(
             model=sim_pipeline,
-            images=imgs,
-            labels=lbls,
+            images=detector_images,
+            labels=detector_labels,
             epsilon=epsilon,
             alpha=alpha,
             pgd_steps=pgd_steps,
             pgd_restarts=1,
-            baseline_pgd_asr=pgd_asr,
-            baseline_fgsm_asr=fgsm_asr,
             run_random_search=False,
             max_diagnostic_samples=n,
             multi_label=multi_label,
             threshold=threshold,
             fast_mode=True,
+            bpda_quantization_levels=quantization_levels,
         )
+        detector_result.setdefault("limitations", []).append(
+            "The detector runs its own random-start PGD; simulation attack rates use a non-random start."
+        )
+        if multi_label:
+            detector_result["limitations"].append(
+                "Detector labels are the quantized pipeline's clean predictions, not ground-truth annotations; "
+                "only images with at least one predicted tag are included."
+            )
     except Exception as exc:
         detector_result = {
             "status": "INCONCLUSIVE",
@@ -626,6 +660,7 @@ def run_masking_simulation(
         bpda_asr=bpda_asr,
         bpda_advantage_margin=bpda_advantage_margin,
         min_eligible=min_eligible,
+        multi_label=multi_label,
     )
 
     result_payload = {

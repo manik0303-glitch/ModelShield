@@ -82,8 +82,8 @@ class TestRamVsRamPlusSupport(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             rl.load_ram_original_model("nonexistent_dir/ram_swin_large_14m.pth")
 
-    def test_rampp_identical_baseline_vs_candidate_passes(self):
-        """RAM++ baseline vs identical RAM++ candidate must PASS with zero deltas."""
+    def test_rampp_identical_models_warn_on_untested_masking(self):
+        """Identical models have zero deltas but masking was not tested."""
         inf_mod = types.ModuleType("ram.inference")
         inf_mod.inference_ram = lambda tensor, model: ("cat | animal | pet", "猫")
         ram_pkg = types.ModuleType("ram")
@@ -109,7 +109,8 @@ class TestRamVsRamPlusSupport(unittest.TestCase):
                 device=torch.device("cpu"),
             )
 
-        self.assertEqual(res.verdict, GateVerdict.PASS)
+        self.assertEqual(res.verdict, GateVerdict.WARN)
+        self.assertTrue(any("not run" in warning for warning in res.warnings))
         self.assertEqual(b_snap.metadata.architecture, "ram_plus_swin_large")
         self.assertEqual(c_snap.metadata.architecture, "ram_plus_swin_large")
         self.assertEqual(res.metric_deltas["mean_jaccard_similarity"].delta, 0.0)
@@ -215,7 +216,7 @@ class TestRamVsRamPlusSupport(unittest.TestCase):
     def test_simulated_degradation_demo_three_verdicts(self):
         """
         Verify the 3 demo scenarios without downloading another model:
-          - Identical (0% drop) -> PASS
+          - Identical (0% drop) -> WARN because masking was not tested
           - Simulated moderate degradation (25% drop) -> WARN
           - Simulated severe degradation (75% drop) -> FAIL
         """
@@ -234,7 +235,7 @@ class TestRamVsRamPlusSupport(unittest.TestCase):
 
         imgs = _make_images(4)
         expected = [
-            (0.0, GateVerdict.PASS),
+            (0.0, GateVerdict.WARN),
             (0.25, GateVerdict.WARN),
             (0.75, GateVerdict.FAIL),
         ]
@@ -246,7 +247,7 @@ class TestRamVsRamPlusSupport(unittest.TestCase):
                     if drop_frac == 0.0
                     else SimulatedDegradedRAMWrapper(base_m, drop_fraction=drop_frac, seed=42)
                 )
-                _, _, res = run_live_ram_regression_pipeline(
+                b_snap, c_snap, res = run_live_ram_regression_pipeline(
                     baseline_model=base_m,
                     candidate_model=cand_m,
                     preprocess=lambda x: torch.zeros(3, 384, 384),
@@ -261,6 +262,37 @@ class TestRamVsRamPlusSupport(unittest.TestCase):
                     expected_verdict,
                     msg=f"drop_fraction={drop_frac} expected {expected_verdict}, got {res.verdict} ({res.summary})",
                 )
+                restored = EvaluationSnapshot.from_dict(json.loads(json.dumps(c_snap.to_dict())))
+                compared = evaluate_regression_gate(b_snap, restored)
+                if drop_frac:
+                    self.assertEqual(restored.metadata.extra["model_output_mode"], "simulated_tag_drop")
+                    self.assertEqual(restored.metadata.extra["simulation"]["drop_fraction"], drop_frac)
+                    expected_warning = "simulated tag dropping"
+                else:
+                    self.assertEqual(restored.metadata.extra["comparison_mode"], "self_consistency")
+                    expected_warning = "self-consistency demonstration"
+                self.assertTrue(any(expected_warning in warning for warning in compared.warnings))
+                self.assertIn(expected_warning, export_gate_report_json(compared))
+                self.assertIn(expected_warning, export_gate_report_markdown(compared))
+
+    def test_legacy_simulated_baseline_is_flagged_even_with_custom_name(self):
+        extra = {"checkpoint_name": "weights.pth (simulated 25% tag drop)"}
+        base = EvaluationSnapshot(
+            metadata=EvaluationMetadata(
+                model_name="Custom", dataset_name="images", num_samples=1, epsilon=8 / 255,
+                task_type=TaskType.RAM_TAGGING.value, extra=extra,
+            ),
+            metrics={"mean_jaccard_similarity": 90.0, "mean_tag_retention_rate": 90.0},
+        )
+        candidate = EvaluationSnapshot.from_dict(base.to_dict())
+        candidate.metadata.extra = {}
+        result = evaluate_regression_gate(base, candidate)
+        self.assertTrue(any("Baseline uses simulated tag dropping" in w for w in result.warnings))
+        self.assertTrue(any("Candidate snapshot lacks model-output provenance" in w for w in result.warnings))
+        candidate.metrics = {}
+        rejected = evaluate_regression_gate(base, candidate)
+        self.assertEqual(rejected.verdict, GateVerdict.FAIL)
+        self.assertTrue(any("Baseline uses simulated tag dropping" in w for w in rejected.warnings))
 
     def test_multi_image_gallery_summary_4_and_8_images(self):
         """
