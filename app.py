@@ -46,6 +46,8 @@ from evaluation.gradient_masking import analyze_gradient_masking
 from evaluation.masking_simulation import run_masking_simulation, _HardQuantizedPipeline
 from evaluation.prediction_utils import predict_multilabel, is_correct_multilabel, is_fooled_multilabel
 from evaluation.defense_evaluation import evaluate_defense
+from monitoring.dashboard import render_runtime_monitoring
+from monitoring.instrument import monitored_predict
 from datetime import datetime, timezone
 from evaluation.regression_gate import (
     GateVerdict,
@@ -110,10 +112,23 @@ st.set_page_config(
 
 # -------------------- MODEL & DATA CACHING --------------------
 @st.cache_resource
-def get_model():
+def _get_model_cached():
     model, device, tag_list, class_threshold, transform = load_ram_plus_model()
     model.eval()
     return model, device, tag_list, class_threshold, transform
+
+
+def get_model():
+    from blue_team.enforcement import enforce_checkpoint_admission
+
+    enforce_checkpoint_admission(
+        get_ram_plus_paths()["checkpoint_path"],
+        operation="app_get_model",
+    )
+    return _get_model_cached()
+
+
+get_model.clear = _get_model_cached.clear
 
 
 def get_model_or_stop():
@@ -1721,6 +1736,7 @@ def render_regression_gate_workspace():
 # -------------------- HEADER / NAVIGATION --------------------
 WORKSPACES = [
     "RAM++ Image Tagging",
+    "Security Passport & Gateway",
     "Test Your Own Image",
     "Create an Adversarial Image",
     "Dataset Tagging Robustness",
@@ -1729,22 +1745,31 @@ WORKSPACES = [
     "Model Security Regression Gate",
     "Defense Verification Lab",
     "🛡️ Semantic Security Firewall",
+    "Runtime Monitoring",
 ]
 sidebar_header(len(WORKSPACES))
 page = st.sidebar.radio("Missions", WORKSPACES, label_visibility="collapsed")
-st.sidebar.caption("RAM++ · CIFAR-10 · LOCAL RUNTIME")
+st.sidebar.caption("RAM++ · CIFAR-10 · BLUE TEAM")
 sidebar_extra_link("/ResNet_50_Diagnostics", "R50", "ResNet-50 Diagnostics")
 apply_theme(page)
 family = (
     "CIFAR-10" if page in ("Test CIFAR-10 Dataset", "Defense Verification Lab")
     else "RAM++ / CIFAR-10" if page == "Model Security Regression Gate"
+    else "RAM++ · BLUE TEAM" if page == "Security Passport & Gateway"
     else "RAM++"
 )
 topbar(page, family=family)
 
 
+# -------------------- OPTION 0: BLUE TEAM SECURITY PASSPORT & GATEWAY --------------------
+if page == "Security Passport & Gateway":
+    from blue_team.ui import render_blue_team_passport_workspace
+
+    render_blue_team_passport_workspace()
+
+
 # -------------------- OPTION 1: TEST OWN IMAGE --------------------
-if page == "Test Your Own Image":
+elif page == "Test Your Own Image":
     workspace_header(
         page, "Test Your Own Image",
         "Upload an image to inspect RAM++ predicted tags and confidence levels. "
@@ -1769,9 +1794,16 @@ if page == "Test Your Own Image":
                 st.image(resized_image, caption="RAM++ input (384 × 384)", use_container_width=True)
 
             if st.button("Run RAM++ Recognition", type="primary", key="test_own_image"):
+                from blue_team.enforcement import enforce_checkpoint_admission
+
+                enforce_checkpoint_admission(
+                    get_ram_plus_paths()["checkpoint_path"],
+                    operation="streamlit_test_own_image",
+                )
                 with st.spinner("Executing RAM++ forward pass..."):
-                    logits, pred_binary = predict_multilabel(
-                        model, image_tensor, threshold=class_threshold, device=device
+                    logits, pred_binary = monitored_predict(
+                        model, image_tensor, class_threshold, device, tag_list,
+                        predict_fn=predict_multilabel,
                     )
                     probs = logits.sigmoid()[0].cpu().numpy()
                     pred_tags_idx = (pred_binary[0] == 1).nonzero(as_tuple=True)[0].cpu().numpy()
@@ -2782,9 +2814,14 @@ elif page == "RAM++ Image Tagging":
 
         if st.button("Generate Tags", type="primary", key="rampp_generate"):
             try:
+                from blue_team.enforcement import enforce_checkpoint_admission
                 from model.ram_loader import load_ram_model
                 from ram import inference
 
+                enforce_checkpoint_admission(
+                    get_ram_plus_paths()["checkpoint_path"],
+                    operation="streamlit_rampp_tagging",
+                )
                 with st.spinner("Loading RAM++ and generating tags..."):
                     model, preprocess, device = load_ram_model()
                     tensor = preprocess(image).unsqueeze(0).to(device)
@@ -3238,6 +3275,9 @@ elif page == "Model Security Regression Gate":
 
 elif page == "🛡️ Semantic Security Firewall":
     render_semantic_firewall_workspace()
+
+elif page == "Runtime Monitoring":
+    render_runtime_monitoring()
 
 elif page == "Defense Verification Lab":
     workspace_header(

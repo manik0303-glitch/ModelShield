@@ -11,7 +11,7 @@ Supports both single-label classification and multi-label (RAM++) pipelines.
 """
 
 import math
-from typing import Any, Dict, List, Optional, Union, Tuple
+from typing import Any, Callable, Dict, List, Optional, Union, Tuple
 
 import torch
 import torch.nn as nn
@@ -21,6 +21,22 @@ from attacks.bpda_pgd import bpda_pgd_attack, straight_through_quantize
 from attacks.fgsm import fgsm_attack
 from attacks.pgd import pgd_attack
 from evaluation.gradient_masking import analyze_gradient_masking
+from evaluation.trust_checks import check_perturbation_budget, check_pixel_range, check_prediction_outputs
+
+
+def _attack_bounds_check(
+    images: torch.Tensor, adversarial: torch.Tensor, outputs: torch.Tensor,
+    labels: torch.Tensor, epsilon: float, multi_label: bool,
+) -> Dict[str, Any]:
+    budget = check_perturbation_budget(images, adversarial, epsilon=epsilon)
+    pixel_range = check_pixel_range(adversarial)
+    output = check_prediction_outputs(outputs, labels, multi_label=multi_label)
+    return {
+        "passed": budget["passed"] and pixel_range["passed"] and output["passed"],
+        "budget": budget,
+        "pixel_range": pixel_range,
+        "output": output,
+    }
 
 
 class _HardQuantizedPipeline(nn.Module):
@@ -340,17 +356,62 @@ def run_masking_simulation(
     multi_label: bool = False,
     threshold: Union[float, torch.Tensor] = 0.68,
     return_tensors: bool = False,
-) -> Union[Dict[str, Any], Tuple[Dict[str, Any], Dict[str, torch.Tensor]]]:
+    progress_callback: Optional[Callable[[List[Dict[str, str]]], None]] = None,
+    record_replay: bool = False,
+) -> Union[Dict[str, Any], Tuple[Dict[str, Any], Dict[str, Any]]]:
     """
     Orchestrates the full controlled gradient-masking simulation.
     Supports both single-label and multi-label models.
+    Replay frames are returned only in the tensor bundle when recording is enabled.
     """
+    if record_replay and not return_tensors:
+        raise ValueError("Recording a replay requires return_tensors=True.")
     device = images.device
     model.eval()
 
     n = min(images.shape[0], sample_cap)
     imgs = images[:n].clone().detach()
     lbls = labels[:n].clone().detach()
+    replay = {"pgd": [], "bpda": [], "bpda_best_steps": None} if record_replay else None
+
+    def replay_predictions(outputs):
+        if multi_label:
+            replay_threshold = threshold if not isinstance(threshold, torch.Tensor) else threshold.to(outputs.device)
+            return (outputs.detach().sigmoid() > replay_threshold).cpu()
+        return outputs.detach().argmax(dim=1).cpu()
+
+    def capture_step(attack, step, step_images, outputs, gradients, best_steps):
+        if replay is None:
+            raise RuntimeError("Replay capture was not enabled.")
+        replay[attack].append({
+            "step": step,
+            "images": step_images.detach().cpu().clone(),
+            "predictions": replay_predictions(outputs) if outputs is not None else None,
+            "gradient_norms": (
+                gradients.detach().flatten(1).norm(p=2, dim=1).cpu().tolist()
+                if gradients is not None else None
+            ),
+        })
+        if best_steps is not None:
+            replay["bpda_best_steps"] = best_steps.detach().cpu().tolist()
+
+    proof_cards = [
+        {"id": "quantization", "title": "Quantization smoke checks", "status": "PENDING", "details": "Waiting for pipeline checks."},
+        {"id": "ordinary_gradient", "title": "Ordinary gradient", "status": "PENDING", "details": "Waiting for gradient measurement."},
+        {"id": "bpda_gradient", "title": "BPDA gradient", "status": "PENDING", "details": "Waiting for gradient measurement."},
+        {"id": "pgd_bounds", "title": "Standard PGD bounds", "status": "PENDING", "details": "Waiting for attack output."},
+        {"id": "bpda_bounds", "title": "BPDA PGD bounds", "status": "PENDING", "details": "Waiting for attack output."},
+        {"id": "attack_comparison", "title": "BPDA vs standard PGD", "status": "PENDING", "details": "Waiting for attack results."},
+    ]
+
+    def update_card(card_id: str, status: str, details: str) -> None:
+        card = next(card for card in proof_cards if card["id"] == card_id)
+        card.update(status=status, details=details)
+        if progress_callback is not None:
+            progress_callback([item.copy() for item in proof_cards])
+
+    if progress_callback is not None:
+        progress_callback([item.copy() for item in proof_cards])
 
     configuration = {
         "quantization_levels": quantization_levels,
@@ -365,6 +426,9 @@ def run_masking_simulation(
     }
 
     def _inconclusive(reason: str, eligible_count: Optional[int] = None):
+        for card in proof_cards:
+            if card["status"] in ("PENDING", "RUNNING"):
+                update_card(card["id"], "INCONCLUSIVE", reason)
         payload = {
             "mode": "simulated_gradient_masking",
             "simulation_validation": {
@@ -392,6 +456,7 @@ def run_masking_simulation(
                 },
             },
             "configuration": configuration,
+            "proof_cards": [card.copy() for card in proof_cards],
             "limitations": [
                 "This is a controlled quantization-based experiment.",
                 reason,
@@ -402,10 +467,12 @@ def run_masking_simulation(
                 "clean_images": imgs.detach().cpu(),
                 "pgd_images": None,
                 "bpda_images": None,
+                "replay": None,
             }
             return payload, empty_bundle
         return payload
 
+    update_card("quantization", "RUNNING", "Checking the quantized pipeline and its gradients.")
     # Phase A: Capture original clean accuracy
     with torch.no_grad():
         orig_out = model(imgs)
@@ -427,9 +494,14 @@ def run_masking_simulation(
     )
 
     if not smoke_result["passed"]:
+        update_card("quantization", "FAIL", "; ".join(smoke_result["errors"]))
         return _inconclusive(
             "Simulation pipeline smoke checks failed: " + "; ".join(smoke_result["errors"])
         )
+    update_card(
+        "quantization", "PASS",
+        f"Pipeline smoke checks passed with {quantization_levels} quantization levels, including gradient and output checks.",
+    )
 
     # Phase C: Measure simulated clean accuracy
     with torch.no_grad():
@@ -460,8 +532,23 @@ def run_masking_simulation(
         )
 
     # Gradient comparison
+    update_card("ordinary_gradient", "RUNNING", "Measuring gradients through hard quantization.")
+    update_card("bpda_gradient", "RUNNING", "Measuring the straight-through gradient.")
     ord_grad_stats = _measure_ordinary_gradient_stats(sim_pipeline, imgs, lbls, multi_label=multi_label)
     bpda_grad_stats = _measure_bpda_gradient_stats(model, imgs, lbls, quantization_levels, multi_label=multi_label)
+    gradient_validation = _run_simulation_validator(
+        smoke_ok=True, smoke_errors=[], ord_grad_stats=ord_grad_stats,
+        bpda_grad_stats=bpda_grad_stats, sim_clean_acc=sim_clean_acc,
+        eligible_count=eligible_count, fgsm_asr=None, pgd_asr=None, bpda_asr=None,
+        bpda_advantage_margin=bpda_advantage_margin, min_eligible=min_eligible,
+        multi_label=multi_label,
+    )
+    for card_id, check_name in (
+        ("ordinary_gradient", "ordinary_gradient_obscured"),
+        ("bpda_gradient", "bpda_gradient_usable"),
+    ):
+        check = next(check for check in gradient_validation["checks"] if check["name"] == check_name)
+        update_card(card_id, "PASS" if check["passed"] else "FAIL", check["details"])
 
     # Phase D: Run attacks
     torch.manual_seed(random_seed)
@@ -483,9 +570,11 @@ def run_masking_simulation(
     fgsm_asr = _safe_asr(fgsm_success, eligible_count)
 
     # Standard PGD (gradient masked through quantization)
+    update_card("pgd_bounds", "RUNNING", "Running standard PGD and checking its output.")
     pgd_adv = pgd_attack(
         sim_pipeline, imgs, lbls,
         epsilon=epsilon, alpha=alpha, steps=pgd_steps, random_start=False, multi_label=multi_label,
+        **({"step_callback": lambda *args: capture_step("pgd", *args)} if record_replay else {}),
     )
     with torch.no_grad():
         p_out = sim_pipeline(pgd_adv)
@@ -496,11 +585,20 @@ def run_masking_simulation(
         else:
             pgd_preds = p_out.argmax(dim=1)
             pgd_correct = pgd_preds.eq(lbls.long())
+    if replay is not None:
+        replay["pgd"][-1]["predictions"] = replay_predictions(p_out)
     pgd_fooled = sim_clean_correct & ~pgd_correct
     pgd_success = int(pgd_fooled.sum().item())
     pgd_asr = _safe_asr(pgd_success, eligible_count)
+    pgd_bounds = _attack_bounds_check(imgs, pgd_adv, p_out, lbls, epsilon, multi_label)
+    update_card(
+        "pgd_bounds", "PASS" if pgd_bounds["passed"] else "FAIL",
+        f"{pgd_bounds['budget']['message']} {pgd_bounds['pixel_range']['message']} "
+        f"{pgd_bounds['output']['message']}",
+    )
 
     # BPDA-assisted PGD (adaptive bypass)
+    update_card("bpda_bounds", "RUNNING", "Running BPDA PGD and checking its output.")
     bpda_adv = bpda_pgd_attack(
         model=model,
         images=imgs,
@@ -512,6 +610,7 @@ def run_masking_simulation(
         random_start=False,
         random_seed=random_seed,
         multi_label=multi_label,
+        **({"step_callback": lambda *args: capture_step("bpda", *args)} if record_replay else {}),
     )
     with torch.no_grad():
         b_out = sim_pipeline(bpda_adv)
@@ -525,6 +624,29 @@ def run_masking_simulation(
     bpda_fooled = sim_clean_correct & ~bpda_correct
     bpda_success = int(bpda_fooled.sum().item())
     bpda_asr = _safe_asr(bpda_success, eligible_count)
+    bpda_bounds = _attack_bounds_check(imgs, bpda_adv, b_out, lbls, epsilon, multi_label)
+    update_card(
+        "bpda_bounds", "PASS" if bpda_bounds["passed"] else "FAIL",
+        f"{bpda_bounds['budget']['message']} {bpda_bounds['pixel_range']['message']} "
+        f"{bpda_bounds['output']['message']}",
+    )
+    update_card("attack_comparison", "RUNNING", "Comparing measured attack results.")
+    bounds_valid = pgd_bounds["passed"] and bpda_bounds["passed"]
+    if pgd_asr is None or bpda_asr is None:
+        update_card("attack_comparison", "INCONCLUSIVE", "No eligible samples; attack success rates are undefined.")
+    else:
+        advantage = bpda_asr - pgd_asr
+        update_card(
+            "attack_comparison",
+            "PASS" if bounds_valid and advantage >= bpda_advantage_margin else "INCONCLUSIVE",
+            f"Standard PGD: {pgd_success}/{eligible_count} ({pgd_asr:.2f}%); "
+            f"BPDA: {bpda_success}/{eligible_count} ({bpda_asr:.2f}%). "
+            f"Difference: {advantage:+.2f} percentage points; "
+            f"configured advantage threshold: {bpda_advantage_margin:.2f} points."
+            + (" Comparison is invalid because an attack failed its integrity checks." if not bounds_valid
+               else " Advantage demonstrated." if advantage >= bpda_advantage_margin
+               else " Advantage not demonstrated in this run."),
+        )
 
     # Trust attestation check
     from evaluation.trust_checks import get_trust_attestation_summary
@@ -588,6 +710,7 @@ def run_masking_simulation(
             "bpda_gradient_error": bpda_grad_stats.get("error"),
         },
         "trust_attestation": attestation,
+        "attack_bounds": {"pgd": pgd_bounds, "bpda_pgd": bpda_bounds},
         "sample_audits": sample_audits,
     }
     if multi_label:
@@ -609,6 +732,7 @@ def run_masking_simulation(
         "clean_images": imgs.detach().cpu(),
         "pgd_images": pgd_adv.detach().cpu(),
         "bpda_images": bpda_adv.detach().cpu(),
+        "replay": replay,
     }
 
     # Phase E: Run detector
@@ -662,6 +786,18 @@ def run_masking_simulation(
         min_eligible=min_eligible,
         multi_label=multi_label,
     )
+    sim_validation["checks"].append({
+        "name": "attack_bounds_valid",
+        "passed": bounds_valid,
+        "details": (
+            "Standard PGD and BPDA outputs were checked for budget, pixel range and output validity."
+            if bounds_valid else
+            "At least one attack output failed its budget, pixel range or output validity check."
+        ),
+    })
+    if not bounds_valid:
+        sim_validation["status"] = "ERROR"
+        sim_validation["summary"] = "An attack output failed the integrity checks; the attack comparison is invalid."
 
     result_payload = {
         "mode": "simulated_gradient_masking",
@@ -669,6 +805,7 @@ def run_masking_simulation(
         "detector_result": detector_result,
         "measurements": measurements,
         "configuration": configuration,
+        "proof_cards": [card.copy() for card in proof_cards],
         "limitations": [
             "This is a controlled quantization-based experiment, not proof of detection for all masking mechanisms.",
             "BPDA uses a straight-through gradient estimator (not the true derivative of rounding).",
