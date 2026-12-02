@@ -117,6 +117,35 @@ def test_persistence_roundtrip_and_clear(tmp_path):
     assert RuntimeMonitor(mon.config).events() == []
 
 
+def test_persisted_demo_and_unclassified_alerts_do_not_contaminate_live_metrics(tmp_path):
+    log_dir = tmp_path / "mon"
+    log_dir.mkdir()
+    events_path = log_dir / "events.jsonl"
+    alerts_path = log_dir / "alerts.jsonl"
+    events_path.write_text(
+        json.dumps({"ts": 1000, "latency_ms": 9000, "ok": True, "tags": ["demo"], "source": "demo"}) + "\n"
+        + json.dumps({"ts": 1001, "latency_ms": 123, "ok": True, "tags": ["real"], "source": "test_own_image"}) + "\n"
+    )
+    alerts_path.write_text(json.dumps({"ts": 1000, "kind": "latency_p95", "severity": "medium"}) + "\n")
+    original_events, original_alerts = events_path.read_bytes(), alerts_path.read_bytes()
+    mon = RuntimeMonitor(MonitorConfig(log_dir=log_dir))
+    assert mon.operational_metrics(now=1001)["total_requests"] == 1
+    assert mon.operational_metrics(now=1001)["latency_p50_ms"] == 123
+    assert mon.baseline_progress()[0] == 1
+    assert not mon.alerts()
+    with pytest.raises(ValueError, match="separate demo monitor"):
+        mon.record(latency_ms=1, source="demo")
+    assert events_path.read_bytes() == original_events
+    assert alerts_path.read_bytes() == original_alerts
+
+
+def test_new_live_alerts_have_persisted_provenance(tmp_path):
+    mon = make_monitor(tmp_path, latency_p95_ms=10)
+    mon.record(latency_ms=100, ts=1000)
+    reloaded = RuntimeMonitor(mon.config)
+    assert reloaded.alerts()[0]["traffic_scope"] == "live"
+
+
 def test_reset_baseline_relearns():
     mon = make_monitor()
     feed(mon, 40, 1000.0, BASE_TAGS)
@@ -170,16 +199,24 @@ def test_dashboard_workspace_renders_with_and_without_data(monkeypatch, tmp_path
 
     monitor_module._MONITOR = RuntimeMonitor(MonitorConfig(persist=False))
     app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+    app.sidebar.button_group(key="ms_team_mode").set_value("Blue Team").run(timeout=60)
     assert "Runtime Monitoring" in app.sidebar.radio[0].options
     app.sidebar.radio[0].set_value("Runtime Monitoring").run(timeout=60)
     assert not app.exception
-    assert any("No requests recorded yet" in i.value for i in app.info)
+    assert any("No requests recorded yet" in item.value for item in app.markdown)
 
+    monitor_module._MONITOR.record(latency_ms=123, tags=["real"])
+    app.radio(key="mon_traffic_view").set_value("Demo traffic").run(timeout=60)
     app.button(key="mon_load_demo").click().run(timeout=60)
     assert not app.exception
-    assert any("synthetic demo traffic" in w.value for w in app.warning)
+    assert any("traffic is synthetic" in w.value for w in app.warning)
     app.selectbox(key="mon_demo_mode").set_value("With drift").run(timeout=60)
     app.button(key="mon_load_demo").click().run(timeout=60)
     assert not app.exception
-    assert any(m.label == "Tag distribution JSD" for m in app.metric)
+    assert any("Tag distribution JSD" in item.value for item in app.markdown)
+    assert len(monitor_module._MONITOR.events()) == 1
+    assert not monitor_module._MONITOR.alerts()
+    app.radio(key="mon_traffic_view").set_value("Live requests").run(timeout=60)
+    assert not app.exception
+    assert any("Requests recorded" in item.value and ">1<" in item.value for item in app.markdown)
     monitor_module._MONITOR = None

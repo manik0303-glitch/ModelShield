@@ -419,7 +419,7 @@ def validate_snapshot_integrity(
     """
     Validates that a snapshot is structurally sound, contains clean_accuracy and
     at least one adversarial metric, has valid non-empty metadata, and has only
-    finite numeric metrics within [0.0, 100.0].
+    finite numeric metrics with appropriate ranges for percentages and measurements.
     """
     errors: List[str] = []
 
@@ -526,7 +526,10 @@ def validate_snapshot_integrity(
             )
 
     # 3. Validate every metric value
-    NON_PERCENTAGE_METRICS = {"mean_latency_ms", "avg_tags_detected", "tags_lost_per_image", "new_tags_per_image"}
+    NON_PERCENTAGE_METRICS = {
+        "mean_latency_ms", "median_latency_ms", "avg_tags_detected",
+        "tags_lost_per_image", "new_tags_per_image", "n_images_with_gt",
+    }
     for key, value in metrics.items():
         if value is None:
             errors.append(f"{role_name} metric '{key}' has value None.")

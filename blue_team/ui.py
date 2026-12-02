@@ -28,6 +28,7 @@ from blue_team.visuals import (
     render_security_analytics,
 )
 from config import get_ram_plus_paths
+from ui import workspace_kit as kit
 from ui.theme import render_table, workspace_header
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -447,10 +448,16 @@ def _render_live_clearance_center() -> None:
 
 def render_blue_team_passport_workspace() -> None:
     """Entry point for the AI Model Security Clearance Center workspace."""
+    kit.inject_css()
     workspace_header(
         "Security Passport & Gateway",
         "AI Model Security Clearance Center",
         "Verify model identity, inspect artifacts, bind security evidence, and enforce admission before inference.",
+    )
+    st.warning(
+        "Unregistered checkpoints can run when MODELSHIELD_STRICT_GATEWAY is not set to 1. "
+        "Enable strict mode to require gateway admission for them; a valid passport and "
+        "checkpoint-bound evidence are needed before protected inference can proceed."
     )
     inject_clearance_css()
 

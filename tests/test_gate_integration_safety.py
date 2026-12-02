@@ -165,6 +165,38 @@ def test_ram_candidate_rejects_incomplete_state_dict():
     assert "image_encoder.weight" in model.load_state_dict.call_args.args[0]
 
 
+@pytest.mark.parametrize("official", [True, False])
+def test_ram_legacy_scale_exception_is_limited_to_pinned_checkpoint(monkeypatch, official):
+    import model.ram_loader as loader
+    import sys
+    import types
+
+    class SmallModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.image_encoder = torch.nn.Linear(1, 1, bias=False)
+            self.reweight_scale = torch.nn.Parameter(torch.tensor(2.5))
+
+    weights = {"image_encoder.weight": torch.ones(1, 1), "logit_scale": torch.tensor(9.0)}
+    monkeypatch.setattr(loader, "ram_plus", lambda **kwargs: SmallModel())
+    monkeypatch.setattr(loader, "ram_original", object())
+    monkeypatch.setattr(loader, "validate_ram_state_dict", lambda state: (True, ""))
+    monkeypatch.setattr(loader.torch, "load", lambda *args, **kwargs: weights)
+    monkeypatch.setattr(loader, "_checkpoint_sha256", lambda source: loader._OFFICIAL_RAM_PLUS_SHA256 if official else "other")
+    fake_ram = types.ModuleType("ram")
+    fake_ram.inference = types.SimpleNamespace(inference_ram=lambda *args: None)
+    fake_ram.get_transform = lambda **kwargs: None
+    monkeypatch.setattr(loader, "ram", fake_ram)
+    monkeypatch.setitem(sys.modules, "ram", fake_ram)
+    if not official:
+        with pytest.raises(ValueError, match="weights do not match"):
+            loader.load_ram_candidate_model(io.BytesIO(b"checkpoint"), device="cpu")
+    else:
+        model, _, _, info = loader.load_ram_candidate_model(io.BytesIO(b"checkpoint"), device="cpu")
+        assert model.reweight_scale.item() == pytest.approx(2.5)
+        assert info["official_legacy_scale"]
+
+
 def test_gate_rejects_different_pgd_random_start_conditions():
     baseline = EvaluationMetadata(
         dataset_name="CIFAR-10", num_samples=8, epsilon=0.1, pgd_steps=4, random_start=True
@@ -198,7 +230,7 @@ def test_snapshot_reuse_rejects_different_random_start():
     )
 
 
-def test_shared_ram_loader_retries_on_cpu_after_cuda_memory_error():
+def test_shared_ram_loader_retries_on_cpu_after_cuda_memory_error(tmp_path):
     import model.ram_adapter as adapter
 
     model = MagicMock()
@@ -207,7 +239,9 @@ def test_shared_ram_loader_retries_on_cpu_after_cuda_memory_error():
     ram_models.ram_plus = MagicMock(return_value=model)
     with (
         patch.dict(sys.modules, {"ram.models": ram_models}),
-        patch.object(adapter, "get_ram_plus_config", return_value={"image_size": 384, "tag_threshold": 0.68}),
+        patch.object(adapter, "get_ram_plus_config", return_value={
+            "image_size": 384, "tag_threshold": 0.68, "checkpoint_path": str(tmp_path / "model.pth")
+        }),
         patch.object(torch.cuda, "is_available", return_value=True),
         patch.object(torch.cuda, "empty_cache"),
     ):
@@ -217,3 +251,47 @@ def test_shared_ram_loader_retries_on_cpu_after_cuda_memory_error():
     assert actual_model is model
     assert device.type == "cpu"
     assert [call.args[0].type for call in model.to.call_args_list] == ["cuda", "cpu"]
+
+
+def test_ram_model_cache_tracks_checkpoint_and_rejects_missing_file(tmp_path, monkeypatch):
+    import model.ram_adapter as adapter
+
+    checkpoint = tmp_path / "model.pth"
+    checkpoint.write_bytes(b"first")
+    monkeypatch.setenv("MODELSHIELD_RAM_PLUS_ROOT", str(tmp_path))
+    monkeypatch.setenv("MODELSHIELD_RAM_PLUS_CHECKPOINT", str(checkpoint))
+    monkeypatch.setattr(adapter, "_RAM_ROOT", tmp_path)
+    monkeypatch.setattr(adapter, "_ram_model_singleton", None)
+    monkeypatch.setattr(adapter, "_ram_model_identity", None)
+    first, second = object(), object()
+    load = MagicMock(side_effect=[first, second])
+    monkeypatch.setattr(adapter, "_load_ram_model", load)
+
+    assert adapter.get_ram_model() is first
+    assert adapter.get_ram_model() is first
+    checkpoint.write_bytes(b"changed content")
+    assert adapter.get_ram_model() is second
+    assert load.call_count == 2
+    checkpoint.unlink()
+    with pytest.raises(FileNotFoundError, match="checkpoint not found"):
+        adapter.get_ram_model()
+
+
+def test_ram_model_rejects_checkpoint_change_during_load(tmp_path, monkeypatch):
+    import model.ram_adapter as adapter
+
+    checkpoint = tmp_path / "model.pth"
+    checkpoint.write_bytes(b"first")
+    monkeypatch.setenv("MODELSHIELD_RAM_PLUS_ROOT", str(tmp_path))
+    monkeypatch.setenv("MODELSHIELD_RAM_PLUS_CHECKPOINT", str(checkpoint))
+    monkeypatch.setattr(adapter, "_RAM_ROOT", tmp_path)
+    monkeypatch.setattr(adapter, "_ram_model_singleton", None)
+    monkeypatch.setattr(adapter, "_ram_model_identity", None)
+
+    def load():
+        checkpoint.write_bytes(b"changed content")
+        return object()
+
+    monkeypatch.setattr(adapter, "_load_ram_model", load)
+    with pytest.raises(RuntimeError, match="changed while loading"):
+        adapter.get_ram_model()

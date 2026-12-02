@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 import time
 import uuid
 import warnings
@@ -28,7 +29,7 @@ from typing import Dict, List, Optional, Tuple, Any
 import torch
 from PIL import Image, ImageOps
 
-from config import get_ram_plus_config, get_ram_plus_paths
+from config import get_ram_plus_config, get_ram_plus_model_identity, get_ram_plus_paths
 
 # ---------------------------------------------------------------------------
 # Path setup — point to the patched upstream RAM++ code
@@ -137,14 +138,24 @@ def _load_ram_model():
 
 # Lazy singleton — avoids importing Streamlit at module level
 _ram_model_singleton: Optional[Tuple[Any, Any]] = None
+_ram_model_identity: Optional[tuple] = None
+_ram_model_lock = threading.Lock()
 
 
 def get_ram_model():
-    """Return the cached (model, device) pair. Loads on first call."""
-    global _ram_model_singleton
-    if _ram_model_singleton is None:
-        _ram_model_singleton = _load_ram_model()
-    return _ram_model_singleton
+    """Return the cached model only while its configured checkpoint is unchanged."""
+    global _ram_model_singleton, _ram_model_identity
+    with _ram_model_lock:
+        settings = get_ram_plus_config()
+        identity = get_ram_plus_model_identity(settings)
+        if Path(str(settings["ram_root"])).resolve() != _RAM_ROOT.resolve():
+            raise RuntimeError("RAM++ source directory changed; restart ModelShield to load the new source.")
+        if _ram_model_singleton is None or _ram_model_identity != identity:
+            model = _load_ram_model()
+            if get_ram_plus_model_identity(get_ram_plus_config()) != identity:
+                raise RuntimeError("RAM++ checkpoint changed while loading; retry the operation.")
+            _ram_model_singleton, _ram_model_identity = model, identity
+        return _ram_model_singleton
 
 
 # ---------------------------------------------------------------------------

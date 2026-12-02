@@ -212,7 +212,7 @@ _CSS = """
   --ms-red:__red__; --ms-red-soft:__red_soft__;
   --ms-green:__green__; --ms-green-soft:__green_soft__;
   --ms-cyan:__cyan__; --ms-cyan-soft:__cyan_soft__;
-  --ms-accent:__amber__;
+  --ms-accent:__amber__; --ms-team:__red__; --ms-team-soft:__red_soft__;
   --ms-mono:'IBM Plex Mono','Cascadia Code',Consolas,monospace;
   --ms-sans:'IBM Plex Sans','Segoe UI',system-ui,-apple-system,sans-serif;
 }
@@ -221,7 +221,7 @@ html, body, [data-testid="stApp"], [data-testid="stAppViewContainer"] {
   font-family:var(--ms-sans);
 }
 [data-testid="stAppViewContainer"] {
-  font-size:13px;
+  font-size:14px;
   background-image:
     linear-gradient(rgba(255,255,255,.028) 1px, transparent 1px),
     linear-gradient(90deg, rgba(255,255,255,.028) 1px, transparent 1px),
@@ -243,32 +243,32 @@ h1,h2,h3,h4,h5,h6 {
   font-family:var(--ms-sans) !important; color:var(--ms-text) !important;
   letter-spacing:-.01em;
 }
-h1 { font-size:1.55rem !important; font-weight:600 !important; line-height:1.2; }
-h2 { font-size:1.05rem !important; font-weight:600 !important; line-height:1.3; }
+h1 { font-size:1.7rem !important; font-weight:600 !important; line-height:1.2; }
+h2 { font-size:1.18rem !important; font-weight:600 !important; line-height:1.3; }
 h3 {
-  font-size:9.5px !important; font-weight:600 !important;
-  font-family:var(--ms-mono) !important; text-transform:uppercase;
-  letter-spacing:.12em !important; color:var(--ms-muted) !important;
-  padding:0 0 6px 0 !important; margin:14px 0 8px 0 !important;
+  font-size:12.5px !important; font-weight:600 !important;
+  font-family:var(--ms-sans) !important; text-transform:uppercase;
+  letter-spacing:.045em !important; color:var(--ms-text-2) !important;
+  padding:0 0 7px 0 !important; margin:16px 0 9px 0 !important;
   border-bottom:1px solid var(--ms-border);
 }
 h3::before {
-  content:""; display:inline-block; width:6px; height:6px; margin-right:9px;
+  content:""; display:inline-block; width:7px; height:7px; margin-right:9px;
   background:var(--ms-accent); vertical-align:middle;
 }
 h4 {
-  font-size:10.5px !important; font-weight:600 !important;
-  font-family:var(--ms-mono) !important; text-transform:uppercase;
-  letter-spacing:.08em !important; color:var(--ms-text-2) !important;
+  font-size:11.5px !important; font-weight:600 !important;
+  font-family:var(--ms-sans) !important; text-transform:uppercase;
+  letter-spacing:.05em !important; color:var(--ms-text-2) !important;
   border-left:2px solid var(--ms-accent); padding-left:8px;
-  margin:10px 0 6px 0 !important;
+  margin:12px 0 6px 0 !important;
 }
 h5, h6 {
-  font-size:9px !important; font-family:var(--ms-mono) !important;
+  font-size:10px !important; font-family:var(--ms-mono) !important;
   text-transform:uppercase; letter-spacing:.12em !important;
   color:var(--ms-muted) !important;
 }
-p, li { font-size:.92rem; line-height:1.62; color:var(--ms-text-2); }
+p, li { font-size:.95rem; line-height:1.62; color:var(--ms-text-2); }
 [data-testid="stMarkdownContainer"] p { color:var(--ms-text-2); }
 strong, b { color:var(--ms-text); font-weight:600; }
 a { color:var(--ms-amber); text-decoration:none; }
@@ -281,19 +281,19 @@ code, pre, kbd {
 pre { padding:10px 12px !important; overflow:auto; }
 hr, [data-testid="stDivider"] { border-color:var(--ms-border) !important; }
 [data-testid="stCaptionContainer"] {
-  font-family:var(--ms-mono); font-size:9.5px; color:var(--ms-dim) !important;
-  letter-spacing:.04em;
+  font-family:var(--ms-mono); font-size:11px; color:var(--ms-dim) !important;
+  letter-spacing:.03em; line-height:1.55;
 }
 [data-testid="stWidgetLabel"] p {
-  font-family:var(--ms-mono); font-size:9.5px !important;
-  letter-spacing:.09em; text-transform:uppercase; color:var(--ms-muted) !important;
+  font-family:var(--ms-mono); font-size:11px !important;
+  letter-spacing:.08em; text-transform:uppercase; color:var(--ms-muted) !important;
 }
 
 /* Top bar */
 .ms-topbar {
   display:flex; align-items:center; gap:12px; min-height:44px; padding:0 12px;
   margin:0 0 10px 0; background:var(--ms-bg-alt); border:1px solid var(--ms-border);
-  border-radius:2px; font-family:var(--ms-mono); font-size:9.5px;
+  border-radius:2px; font-family:var(--ms-mono); font-size:10.5px;
 }
 .ms-brand { display:flex; align-items:center; gap:8px; }
 .ms-logo {
@@ -302,11 +302,11 @@ hr, [data-testid="stDivider"] { border-color:var(--ms-border) !important; }
   color:var(--ms-amber); font-family:var(--ms-mono); font-size:12px; font-weight:600;
 }
 .ms-brand-word {
-  font-family:var(--ms-mono); font-size:9.5px; font-weight:600;
+  font-family:var(--ms-mono); font-size:10.5px; font-weight:600;
   letter-spacing:.14em; color:var(--ms-text);
 }
 .ms-brand-slash { color:var(--ms-dim); }
-.ms-brand-sub { color:var(--ms-dim); font-size:9px; letter-spacing:.14em; }
+.ms-brand-sub { color:var(--ms-dim); font-size:9.5px; letter-spacing:.14em; }
 .ms-mission-select {
   display:flex; align-items:center; gap:8px; height:26px; padding:0 9px;
   border:1px solid var(--ms-border); border-radius:3px; background:var(--ms-panel);
@@ -314,6 +314,12 @@ hr, [data-testid="stDivider"] { border-color:var(--ms-border) !important; }
 }
 .ms-mission-select .sep { color:var(--ms-dim); }
 .ms-mission-select .id { color:var(--ms-text); }
+.ms-team-badge {
+  font-family:var(--ms-mono); font-size:8.5px; letter-spacing:.12em;
+  text-transform:uppercase; padding:2px 6px; border-radius:2px;
+  border:1px solid var(--ms-team); color:var(--ms-team);
+  background:var(--ms-team-soft);
+}
 .ms-top-right { margin-left:auto; display:flex; align-items:center; gap:7px; }
 .ms-avatar {
   width:24px; height:24px; border:1px solid var(--ms-border-hi); border-radius:3px;
@@ -324,8 +330,8 @@ hr, [data-testid="stDivider"] { border-color:var(--ms-border) !important; }
 /* Chips */
 .ms-chip {
   display:inline-flex; align-items:center; gap:5px; font-family:var(--ms-mono);
-  font-size:8.5px; letter-spacing:.07em; text-transform:uppercase;
-  padding:2px 7px; border:1px solid var(--ms-border-hi); border-radius:2px;
+  font-size:10px; letter-spacing:.06em; text-transform:uppercase;
+  padding:3px 8px; border:1px solid var(--ms-border-hi); border-radius:2px;
   color:var(--ms-muted); background:var(--ms-panel); white-space:nowrap;
 }
 .ms-chip.dot::before {
@@ -363,15 +369,15 @@ hr, [data-testid="stDivider"] { border-color:var(--ms-border) !important; }
 }
 .ms-kicker {
   display:flex; align-items:center; gap:7px; font-family:var(--ms-mono);
-  font-size:8.5px; letter-spacing:.16em; text-transform:uppercase;
+  font-size:9.5px; letter-spacing:.16em; text-transform:uppercase;
   color:var(--ms-accent);
 }
 .ms-ws-title {
-  font-size:1.35rem !important; font-weight:600; color:var(--ms-text);
+  font-size:1.55rem !important; font-weight:600; color:var(--ms-text);
   margin:3px 0 4px 0; letter-spacing:-.01em;
 }
 .ms-ws-desc {
-  font-size:.8rem; color:var(--ms-muted); max-width:920px; line-height:1.5;
+  font-size:.9rem; color:var(--ms-muted); max-width:920px; line-height:1.55;
 }
 .ms-ws-chips {
   display:flex; flex-wrap:wrap; gap:5px; justify-content:flex-end;
@@ -381,11 +387,11 @@ hr, [data-testid="stDivider"] { border-color:var(--ms-border) !important; }
   border-top:1px solid var(--ms-border); overflow-x:auto; background:var(--ms-bg-alt);
 }
 .ms-path-label {
-  font-family:var(--ms-mono); font-size:8px; letter-spacing:.14em;
+  font-family:var(--ms-mono); font-size:9px; letter-spacing:.14em;
   color:var(--ms-dim); text-transform:uppercase; align-self:center; margin-right:12px;
 }
 .ms-node {
-  font-family:var(--ms-mono); font-size:9.5px; padding:4px 9px;
+  font-family:var(--ms-mono); font-size:10.5px; padding:4px 9px;
   border:1px solid var(--ms-border-hi); border-radius:2px;
   color:var(--ms-text-2); background:var(--ms-panel-hi); white-space:nowrap;
 }
@@ -409,11 +415,11 @@ hr, [data-testid="stDivider"] { border-color:var(--ms-border) !important; }
 .ms-context-cell { padding:7px 12px 8px 14px; border-right:1px solid var(--ms-border); }
 .ms-context-cell:last-child { border-right:0; }
 .ms-context-label {
-  font-family:var(--ms-mono); font-size:7.5px; letter-spacing:.12em;
+  font-family:var(--ms-mono); font-size:9px; letter-spacing:.12em;
   text-transform:uppercase; color:var(--ms-dim);
 }
 .ms-context-value {
-  font-family:var(--ms-mono); font-size:9.5px; color:var(--ms-text-2);
+  font-family:var(--ms-mono); font-size:11px; color:var(--ms-text-2);
   margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
 }
 
@@ -466,25 +472,88 @@ hr, [data-testid="stDivider"] { border-color:var(--ms-border) !important; }
   background:var(--ms-amber); box-shadow:0 0 0 3px var(--ms-amber-soft);
 }
 [data-testid="stSidebar"] [data-testid="stRadioOption"] p {
-  font-size:10.5px !important; font-weight:500; color:var(--ms-text-2);
+  font-size:12px !important; font-weight:500; color:var(--ms-text-2);
   margin:0; line-height:1.35;
 }
 [data-testid="stSidebar"] [data-testid="stRadioOption"]:has(input:checked) p {
   color:var(--ms-text); font-weight:600;
 }
 [data-testid="stSidebar"] [data-testid="stCaptionContainer"] {
-  font-family:var(--ms-mono); font-size:8.5px; color:var(--ms-dim) !important;
+  font-family:var(--ms-mono); font-size:9.5px; color:var(--ms-dim) !important;
   border-top:1px solid var(--ms-border); padding-top:8px; margin-top:10px;
   line-height:1.55;
 }
 .ms-nav-sep {
-  margin:12px 0 4px 2px; font-family:var(--ms-mono); font-size:8px;
+  margin:12px 0 4px 2px; font-family:var(--ms-mono); font-size:9px;
   letter-spacing:.14em; text-transform:uppercase; color:var(--ms-dim);
+}
+
+/* Team switch (Red Team / Blue Team) */
+[data-testid="stSidebar"] [data-testid="stMarkdownContainer"]:has(> .ms-team-head) {
+  margin-bottom:0 !important;
+}
+.ms-team-head {
+  display:flex; align-items:center; justify-content:space-between;
+  margin:2px 0 6px 2px;
+  font-family:var(--ms-mono); font-size:9px; letter-spacing:.13em;
+  text-transform:uppercase; color:var(--ms-muted);
+}
+.ms-team-head .ms-team-state {
+  border:1px solid var(--ms-border); border-radius:2px; padding:0 4px;
+  font-size:8.5px; line-height:14px; color:var(--ms-dim);
+}
+[data-testid="stSidebar"] .st-key-ms_team_mode {
+  width:100% !important;
+}
+.st-key-ms_team_mode [data-testid="stButtonGroup"] {
+  width:100% !important; margin:0 0 6px 0;
+}
+.st-key-ms_team_mode [data-testid="stButtonGroup"] > label[data-testid="stWidgetLabel"] {
+  display:none !important;
+}
+.st-key-ms_team_mode [data-testid="stButtonGroup"] > div[role="radiogroup"] {
+  display:flex !important; width:100% !important; max-width:none !important; gap:2px;
+  background:transparent !important; padding:0 !important; border:0 !important;
+}
+.st-key-ms_team_mode [data-testid="stButtonGroup"] button[role="radio"] {
+  flex:1 1 0% !important; width:auto !important; min-width:0 !important;
+  overflow:hidden;
+  border:1px solid var(--ms-border) !important; border-radius:2px !important;
+  background:var(--ms-panel) !important; color:var(--ms-text-2) !important;
+  font-family:var(--ms-mono) !important; font-size:9.5px !important;
+  letter-spacing:.08em; text-transform:uppercase; font-weight:600 !important;
+  padding:0 !important; min-height:30px;
+  transition:background .12s ease, border-color .12s ease, color .12s ease;
+}
+.st-key-ms_team_mode [data-testid="stButtonGroup"] button[role="radio"] > div {
+  padding:6px 6px !important; width:100% !important;
+}
+.st-key-ms_team_mode [data-testid="stButtonGroup"] button[role="radio"] > div > span {
+  display:block; width:100%; overflow:hidden; text-overflow:ellipsis;
+}
+.st-key-ms_team_mode [data-testid="stButtonGroup"] button[role="radio"]:hover {
+  border-color:var(--ms-border-hi) !important; color:var(--ms-text) !important;
+}
+.st-key-ms_team_mode [data-testid="stButtonGroup"] button[role="radio"][aria-checked="true"] {
+  background:var(--ms-panel-hi) !important; border-color:var(--ms-team) !important;
+  color:var(--ms-text) !important;
+}
+.st-key-ms_team_mode [data-testid="stButtonGroup"] button[role="radio"][aria-checked="true"] p {
+  color:var(--ms-text) !important;
+}
+.ms-team-head .ms-team-state {
+  border-color:var(--ms-team) !important; color:var(--ms-team) !important;
+}
+.st-key-ms_team_mode [data-testid="stButtonGroup"] button[role="radio"] p {
+  font-family:var(--ms-mono) !important; font-size:9.5px !important;
+  letter-spacing:.08em; text-transform:uppercase; font-weight:600;
+  margin:0 !important; padding:0 !important; white-space:nowrap;
+  overflow:hidden; text-overflow:ellipsis;
 }
 .ms-nav-extra {
   display:flex; align-items:center; gap:8px; padding:8px 9px 8px 10px;
   border:1px solid transparent; border-left:2px solid transparent;
-  border-radius:2px; color:var(--ms-text-2); font-size:10.5px; font-weight:500;
+  border-radius:2px; color:var(--ms-text-2); font-size:12px; font-weight:500;
 }
 .ms-nav-extra:hover {
   background:var(--ms-panel); border-color:var(--ms-border);
@@ -502,8 +571,8 @@ hr, [data-testid="stDivider"] { border-color:var(--ms-border) !important; }
 /* Buttons */
 [data-testid^="stBaseButton"], .stDownloadButton > button {
   border-radius:2px !important; font-family:var(--ms-mono);
-  font-size:9.5px; letter-spacing:.08em; text-transform:uppercase;
-  font-weight:600; min-height:32px;
+  font-size:10.5px; letter-spacing:.08em; text-transform:uppercase;
+  font-weight:600; min-height:34px;
 }
 [data-testid="stBaseButton-secondary"], .stDownloadButton > button {
   background:var(--ms-panel) !important; border:1px solid var(--ms-border-hi) !important;
@@ -546,7 +615,7 @@ hr, [data-testid="stDivider"] { border-color:var(--ms-border) !important; }
   border-color:var(--ms-border) !important;
 }
 [data-testid="stSliderThumbValue"] {
-  font-family:var(--ms-mono); color:var(--ms-amber) !important; font-size:9px;
+  font-family:var(--ms-mono); color:var(--ms-amber) !important; font-size:10px;
 }
 [data-testid="stFileUploaderDropzone"] {
   background:var(--ms-panel) !important; border:1px dashed var(--ms-border-hi) !important;
@@ -564,8 +633,8 @@ hr, [data-testid="stDivider"] { border-color:var(--ms-border) !important; }
   gap:2px; border-bottom:1px solid var(--ms-border); background:transparent;
 }
 [data-baseweb="tab"] {
-  font-family:var(--ms-mono); font-size:9px; letter-spacing:.08em;
-  text-transform:uppercase; color:var(--ms-dim); padding:8px 12px;
+  font-family:var(--ms-mono); font-size:10px; letter-spacing:.08em;
+  text-transform:uppercase; color:var(--ms-dim); padding:9px 13px;
   background:transparent; border:1px solid transparent; border-bottom:0;
   border-radius:2px 2px 0 0;
 }
@@ -583,15 +652,15 @@ hr, [data-testid="stDivider"] { border-color:var(--ms-border) !important; }
   padding:10px 12px; border-top:2px solid var(--ms-accent);
 }
 [data-testid="stMetricLabel"] p {
-  font-family:var(--ms-mono); font-size:8px !important; letter-spacing:.11em;
+  font-family:var(--ms-mono); font-size:9.5px !important; letter-spacing:.1em;
   text-transform:uppercase; color:var(--ms-muted) !important;
 }
 [data-testid="stMetricValue"] {
-  font-family:var(--ms-mono); font-size:1.35rem; color:var(--ms-text);
+  font-family:var(--ms-mono); font-size:1.5rem; color:var(--ms-text);
   font-weight:600; line-height:1.2;
 }
 [data-testid="stMetricDelta"] {
-  font-family:var(--ms-mono); font-size:9px; color:var(--ms-muted);
+  font-family:var(--ms-mono); font-size:10px; color:var(--ms-muted);
 }
 [data-testid="stMetricDelta"] svg { width:12px; height:12px; }
 [data-testid="stExpander"] {
@@ -600,8 +669,8 @@ hr, [data-testid="stDivider"] { border-color:var(--ms-border) !important; }
 }
 [data-testid="stExpander"] details { background:transparent !important; }
 [data-testid="stExpander"] summary {
-  font-family:var(--ms-mono); font-size:10px; letter-spacing:.04em;
-  color:var(--ms-text-2); padding:8px 11px; background:var(--ms-panel-hi);
+  font-family:var(--ms-mono); font-size:11.5px; letter-spacing:.04em;
+  color:var(--ms-text-2); padding:9px 12px; background:var(--ms-panel-hi);
   border-bottom:1px solid transparent;
 }
 [data-testid="stExpander"] details[open] summary {
@@ -649,11 +718,11 @@ hr, [data-testid="stDivider"] { border-color:var(--ms-border) !important; }
   border:1px solid var(--ms-border); border-radius:2px; background:var(--ms-panel);
 }
 [data-testid="stTable"] th {
-  background:var(--ms-panel-hi); font-family:var(--ms-mono); font-size:8.5px;
+  background:var(--ms-panel-hi); font-family:var(--ms-mono); font-size:9.5px;
   letter-spacing:.08em; text-transform:uppercase; color:var(--ms-muted);
 }
 [data-testid="stTable"] td {
-  font-family:var(--ms-mono); font-size:10.5px; border-color:var(--ms-border);
+  font-family:var(--ms-mono); font-size:12px; border-color:var(--ms-border);
   color:var(--ms-text-2);
 }
 
@@ -664,50 +733,50 @@ hr, [data-testid="stDivider"] { border-color:var(--ms-border) !important; }
 }
 .ms-table-head {
   display:flex; align-items:center; justify-content:space-between; gap:12px;
-  padding:7px 11px; border-bottom:1px solid var(--ms-border);
-  background:var(--ms-panel-hi); font-family:var(--ms-mono); font-size:8.5px;
+  padding:8px 12px; border-bottom:1px solid var(--ms-border);
+  background:var(--ms-panel-hi); font-family:var(--ms-mono); font-size:9.5px;
   letter-spacing:.1em; text-transform:uppercase; color:var(--ms-muted);
 }
 .ms-table-count {
   border:1px solid var(--ms-border); border-radius:2px; padding:0 5px;
-  line-height:15px; color:var(--ms-dim); font-size:7.5px; white-space:nowrap;
+  line-height:16px; color:var(--ms-dim); font-size:9px; white-space:nowrap;
 }
 .ms-table-scroll { overflow:auto; max-height:420px; }
 table.ms-table {
-  width:100%; border-collapse:collapse; font-size:10.5px; line-height:1.45;
+  width:100%; border-collapse:collapse; font-size:12px; line-height:1.45;
   font-variant-numeric:tabular-nums;
 }
 .ms-table thead th {
   position:sticky; top:0; z-index:1; background:var(--ms-panel-hi);
-  color:var(--ms-muted); font-family:var(--ms-mono); font-size:8px;
+  color:var(--ms-muted); font-family:var(--ms-mono); font-size:9.5px;
   letter-spacing:.09em; text-transform:uppercase; font-weight:500;
-  text-align:left; padding:6px 10px; border-bottom:1px solid var(--ms-border);
+  text-align:left; padding:7px 11px; border-bottom:1px solid var(--ms-border);
   white-space:nowrap;
 }
 .ms-table tbody td {
-  padding:6px 10px; border-bottom:1px solid rgba(34,46,55,.65);
+  padding:7px 11px; border-bottom:1px solid rgba(34,46,55,.65);
   color:var(--ms-text-2); vertical-align:top;
 }
 .ms-table tbody tr:last-child td { border-bottom:0; }
 .ms-table tbody tr:hover { background:var(--ms-panel-hi); }
 .ms-table td.num, .ms-table th.num { text-align:right; }
 .ms-table td.num {
-  font-family:var(--ms-mono); color:var(--ms-text); font-size:9.5px;
+  font-family:var(--ms-mono); color:var(--ms-text); font-size:11.5px;
   white-space:nowrap;
 }
 .ms-table .ms-dim { color:var(--ms-dim); }
 .ms-table-caption {
-  padding:6px 11px; border-top:1px solid var(--ms-border);
-  font-family:var(--ms-mono); font-size:8px; color:var(--ms-dim);
+  padding:7px 12px; border-top:1px solid var(--ms-border);
+  font-family:var(--ms-mono); font-size:9.5px; color:var(--ms-dim);
 }
 .ms-empty {
   border:1px dashed var(--ms-border-hi); background:var(--ms-panel);
-  padding:12px; font-family:var(--ms-mono); font-size:9.5px; color:var(--ms-dim);
+  padding:12px; font-family:var(--ms-mono); font-size:11px; color:var(--ms-dim);
 }
 .ms-status {
   display:inline-flex; align-items:center; gap:4px; font-family:var(--ms-mono);
-  font-size:7.5px; letter-spacing:.05em; text-transform:uppercase;
-  padding:1px 5px; border:1px solid var(--ms-border); border-radius:2px;
+  font-size:9px; letter-spacing:.05em; text-transform:uppercase;
+  padding:2px 6px; border:1px solid var(--ms-border); border-radius:2px;
   color:var(--ms-muted); background:var(--ms-panel-hi); white-space:nowrap;
 }
 .ms-status.ok {
@@ -764,19 +833,19 @@ table.ms-table {
   border:1px solid var(--ms-border); background:var(--ms-panel); margin-bottom:12px;
 }
 .ms-dossier-h {
-  font-family:var(--ms-mono); font-size:8.5px; letter-spacing:.12em;
-  text-transform:uppercase; color:var(--ms-muted); padding:8px 12px;
+  font-family:var(--ms-mono); font-size:10px; letter-spacing:.12em;
+  text-transform:uppercase; color:var(--ms-muted); padding:9px 12px;
   border-bottom:1px solid var(--ms-border); display:flex;
   justify-content:space-between; gap:8px;
 }
 .ms-row {
-  display:flex; justify-content:space-between; gap:14px; padding:6px 12px;
-  font-size:10.5px; border-bottom:1px solid rgba(255,255,255,.03);
+  display:flex; justify-content:space-between; gap:14px; padding:7px 12px;
+  font-size:12px; border-bottom:1px solid rgba(255,255,255,.03);
 }
 .ms-row:last-child { border-bottom:0; }
 .ms-row .k { color:var(--ms-muted); }
 .ms-row .v {
-  color:var(--ms-text); font-family:var(--ms-mono); font-size:9.5px;
+  color:var(--ms-text); font-family:var(--ms-mono); font-size:11px;
   text-align:right; word-break:break-word;
 }
 .ms-card, .ms-hero-validated, .ms-hero-warning {
@@ -833,15 +902,18 @@ def _stylesheet() -> str:
     return css
 
 
-def apply_theme(feature: Optional[str] = None) -> None:
+def apply_theme(feature: Optional[str] = None, team: Optional[str] = None) -> None:
     """Inject the global stylesheet and register chart themes.
 
     ``feature`` selects the accent colour used by the sidebar, header, metric
-    top rules and image corner brackets.
+    top rules and image corner brackets.  ``team`` selects the Red Team / Blue
+    Team accent used by the team switch in the mission rail.
     """
     accent = str(FEATURES.get(feature or "", {}).get("accent", P["amber"]))
+    team_accent = P["red"] if str(team or "").startswith("Red") else P["green"]
     st.markdown(
-        f"<style>{_FONTS}{_stylesheet()}:root{{--ms-accent:{accent};}}</style>",
+        f"<style>{_FONTS}{_stylesheet()}:root{{--ms-accent:{accent};"
+        f"--ms-team:{team_accent};--ms-team-soft:{team_accent}22;}}</style>",
         unsafe_allow_html=True,
     )
     _register_chart_themes()
@@ -860,14 +932,14 @@ def _register_chart_themes() -> None:
         layout=dict(
             paper_bgcolor=P["panel"], plot_bgcolor=P["panel"],
             colorway=COLORWAY,
-            font=dict(family=SANS_STACK, color=P["text_2"], size=11),
+        font=dict(family=SANS_STACK, color=P["text_2"], size=12),
             title=dict(
                 font=dict(family=MONO_STACK, size=10, color=P["muted"]),
                 x=0, xanchor="left",
             ),
             xaxis=axis, yaxis=axis,
             legend=dict(
-                font=dict(family=MONO_STACK, size=9, color=P["muted"]),
+            font=dict(family=MONO_STACK, size=10, color=P["muted"]),
                 bgcolor="rgba(0,0,0,0)",
             ),
             hoverlabel=dict(
@@ -976,16 +1048,21 @@ def status_chip(text: str, tone: str = "") -> str:
     return f"<span class='{cls}'>{html.escape(str(text))}</span>"
 
 
-def topbar(workspace: str, family: str = "RAM++") -> None:
+def topbar(workspace: str, family: str = "RAM++", team: str = "") -> None:
     now = datetime.now(timezone.utc).strftime("%H:%M:%S")
     code = html.escape(str(FEATURES.get(workspace, {}).get("code", "OPS")))
+    team_html = (
+        f"<span class='ms-team-badge'>{html.escape(str(team))}</span>"
+        if team else ""
+    )
     st.markdown(
         "<div class='ms-topbar'>"
         "<div class='ms-brand'><span class='ms-logo'>M</span>"
         "<span class='ms-brand-word'>MODELSHIELD</span>"
         "<span class='ms-brand-slash'>/</span>"
         "<span class='ms-brand-sub'>OPS</span></div>"
-        f"<div class='ms-mission-select'><span>Family</span><span class='sep'>/</span>"
+        f"<div class='ms-mission-select'>{team_html}"
+        "<span>Family</span><span class='sep'>/</span>"
         f"<b>{html.escape(family)}</b><span class='sep'>/</span>"
         f"<span class='id'>{code}</span></div>"
         f"<div class='ms-top-right'>{chip('local runtime', 'green', True)}"
@@ -1001,6 +1078,30 @@ def sidebar_header(count: Optional[int] = None) -> None:
         f"<div class='ms-missions-head'><span>Missions</span>{count_html}</div>",
         unsafe_allow_html=True,
     )
+
+
+def team_switcher(options: Sequence[str], default: str = "Red Team",
+                  key: str = "ms_team_mode",
+                  on_change: Optional[Any] = None) -> str:
+    """Render the Red Team / Blue Team switch in the mission rail."""
+    options = list(options)
+    current = st.session_state.get(key, default)
+    if current not in options:
+        current = default
+    st.sidebar.markdown(
+        "<div class='ms-team-head'><span>Team</span>"
+        f"<span class='ms-team-state'>{html.escape(str(current))}</span></div>",
+        unsafe_allow_html=True,
+    )
+    chosen = st.sidebar.segmented_control(
+        "Team",
+        options,
+        default=default,
+        key=key,
+        label_visibility="collapsed",
+        on_change=on_change,
+    )
+    return chosen if chosen in options else default
 
 
 def sidebar_extra_link(href: str, code: str, label: str) -> None:
@@ -1092,17 +1193,17 @@ def style_figure(fig, height: Optional[int] = None, legend_top: bool = True):
         ))
     fig.update_xaxes(
         gridcolor=GRID, linecolor=P["border"], zerolinecolor=P["border"],
-        tickfont=dict(family=MONO_STACK, size=9, color=P["muted"]),
-        title_font=dict(family=MONO_STACK, size=9, color=P["muted"]),
+        tickfont=dict(family=MONO_STACK, size=10, color=P["muted"]),
+        title_font=dict(family=MONO_STACK, size=10, color=P["muted"]),
     )
     fig.update_yaxes(
         gridcolor=GRID, linecolor=P["border"], zerolinecolor=P["border"],
-        tickfont=dict(family=MONO_STACK, size=9, color=P["muted"]),
-        title_font=dict(family=MONO_STACK, size=9, color=P["muted"]),
+        tickfont=dict(family=MONO_STACK, size=10, color=P["muted"]),
+        title_font=dict(family=MONO_STACK, size=10, color=P["muted"]),
     )
     if getattr(fig.layout, "title", None) and fig.layout.title.text:
         fig.update_layout(title=dict(
-            font=dict(family=MONO_STACK, size=10, color=P["muted"]),
+            font=dict(family=MONO_STACK, size=11, color=P["muted"]),
             x=0, xanchor="left", y=0.98, yanchor="top",
         ))
     return fig

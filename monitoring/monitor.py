@@ -53,6 +53,7 @@ class MonitorConfig:
     log_dir: Path = Path(__file__).resolve().parents[1] / "results" / "monitoring"
     max_events: int = 5000
     persist: bool = True
+    allow_demo_events: bool = False
 
 
 @dataclass
@@ -146,8 +147,10 @@ class RuntimeMonitor:
                 for line in lines:
                     obj = json.loads(line)
                     if sink == "events":
-                        self._events.append(Event(**obj))
-                    else:
+                        event = Event(**obj)
+                        if event.source != "demo" or self.config.allow_demo_events:
+                            self._events.append(event)
+                    elif obj.get("traffic_scope") == "live":
                         self._alerts.append(obj)
             except (OSError, ValueError, TypeError):
                 continue
@@ -185,6 +188,8 @@ class RuntimeMonitor:
         return self._ingest(ev)
 
     def _ingest(self, ev: Event) -> List[dict]:
+        if ev.source == "demo" and not self.config.allow_demo_events:
+            raise ValueError("Demo events require a separate demo monitor.")
         with self._lock:
             self._events.append(ev)
             self._append(self._events_path, asdict(ev))
@@ -305,7 +310,8 @@ class RuntimeMonitor:
                 self._last_alert_ts[kind] = now
                 alert = {"id": uuid.uuid4().hex[:10], "ts": now, "kind": kind, "severity": sev,
                          "message": msg, "value": float(value), "threshold": float(thr),
-                         "note": DRIFT_DISCLAIMER, "forwarded": False}
+                         "note": DRIFT_DISCLAIMER, "forwarded": False,
+                         "traffic_scope": "demo" if cfg.allow_demo_events else "live"}
                 if sev in cfg.forward_severities:
                     self._forward(alert)
                 self._alerts.append(alert)

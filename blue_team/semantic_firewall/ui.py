@@ -43,6 +43,7 @@ from blue_team.semantic_firewall.time_utils import (
     format_local_timestamp,
     get_local_timezone_label,
 )
+from ui import workspace_kit as kit
 
 
 def _inject_firewall_css() -> None:
@@ -70,23 +71,24 @@ def _inject_firewall_css() -> None:
         }
         .fw-kicker {
             font-family: 'IBM Plex Mono', monospace;
-            font-size: 0.68rem;
+            font-size: 0.78rem;
             letter-spacing: 0.12em;
             text-transform: uppercase;
             color: #e8a33d;
             margin-bottom: 3px;
         }
         .fw-title {
-            font-size: 1.2rem;
+            font-size: 1.45rem;
             font-weight: 700;
             letter-spacing: 0.04em;
             text-transform: uppercase;
             color: #e7eef3;
         }
         .fw-desc {
-            font-size: 0.82rem;
+            font-size: 0.9rem;
             color: #8394a1;
             margin-top: 2px;
+            line-height: 1.55;
         }
         .fw-pipeline {
             display: flex;
@@ -107,7 +109,7 @@ def _inject_firewall_css() -> None:
             padding: 6px 8px;
             text-align: center;
             font-family: 'IBM Plex Mono', monospace;
-            font-size: 0.70rem;
+            font-size: 0.78rem;
             letter-spacing: 0.05em;
             text-transform: uppercase;
             color: #8394a1;
@@ -133,21 +135,21 @@ def _inject_firewall_css() -> None:
         }
         .fw-metric-label {
             font-family: 'IBM Plex Mono', monospace;
-            font-size: 0.66rem;
+            font-size: 0.76rem;
             letter-spacing: 0.09em;
             text-transform: uppercase;
             color: #8394a1;
         }
         .fw-metric-val {
             font-family: 'IBM Plex Mono', monospace;
-            font-size: 1.32rem;
+            font-size: 1.5rem;
             font-weight: 600;
             color: #e7eef3;
             margin-top: 2px;
         }
         .fw-sec-label {
             font-family: 'IBM Plex Mono', monospace;
-            font-size: 0.68rem;
+            font-size: 0.78rem;
             letter-spacing: 0.1em;
             text-transform: uppercase;
             color: #8394a1;
@@ -183,7 +185,7 @@ def _inject_firewall_css() -> None:
         .fw-pill {
             display: inline-block;
             font-family: 'IBM Plex Mono', monospace;
-            font-size: 0.76rem;
+            font-size: 0.82rem;
             padding: 2px 8px;
             margin: 2px 4px 2px 0;
             border: 1px solid #222e37;
@@ -203,7 +205,7 @@ def _inject_firewall_css() -> None:
             padding: 8px 12px;
             margin: 8px 0 12px 0;
             font-family: 'IBM Plex Mono', monospace;
-            font-size: 0.76rem;
+            font-size: 0.82rem;
             flex-wrap: wrap;
         }
         </style>
@@ -837,6 +839,7 @@ def _render_batch_mode(fw: SemanticSecurityFirewall) -> None:
 
 def render_semantic_firewall_workspace() -> None:
     """Renders the SEMANTIC SECURITY FIREWALL workspace inside ModelShield."""
+    kit.inject_css()
     _inject_firewall_css()
     fw = _get_firewall()
     health = fw.get_health()

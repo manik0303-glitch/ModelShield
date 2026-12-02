@@ -10,9 +10,11 @@ st.set_page_config(
     layout="wide",
 )
 
+from ui import workspace_kit as kit
 from ui.theme import apply_theme, topbar
 
 apply_theme("Red Team")
+kit.inject_css()
 topbar("Red Team")
 
 from model.ram_adapter import (

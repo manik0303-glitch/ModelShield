@@ -1,4 +1,5 @@
 from pathlib import Path
+import hashlib
 import io
 from typing import Tuple, Any, Optional
 import torch
@@ -17,6 +18,22 @@ except ImportError:
     ram_plus = None
 
 DEFAULT_RAM_CHECKPOINT = get_ram_plus_paths()["ram_root"] / "pretrained" / "ram_swin_large_14m.pth"
+_OFFICIAL_RAM_PLUS_SHA256 = "497c178836ba66698ca226c7895317e6e800034be986452dbd2593298d50e87d"
+
+
+def _checkpoint_sha256(source) -> str:
+    if isinstance(source, (str, Path)):
+        from blue_team.artifact_safety import compute_file_sha256
+        return compute_file_sha256(source)
+    position = source.tell()
+    try:
+        source.seek(0)
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+        return digest.hexdigest()
+    finally:
+        source.seek(position)
 
 
 @st.cache_resource
@@ -214,6 +231,17 @@ def load_ram_candidate_model(
     )
 
     cleaned_sd = clean_state_dict(state_dict)
+    official_legacy_scale = False
+    if (
+        arch_norm == "ram_plus"
+        and "logit_scale" in cleaned_sd
+        and "reweight_scale" not in cleaned_sd
+        and _checkpoint_sha256(checkpoint_source) == _OFFICIAL_RAM_PLUS_SHA256
+    ):
+        # Match upstream's initialization for this exact pinned legacy checkpoint.
+        del cleaned_sd["logit_scale"]
+        cleaned_sd["reweight_scale"] = model.state_dict()["reweight_scale"]
+        official_legacy_scale = True
 
     try:
         model.load_state_dict(cleaned_sd, strict=True)
@@ -239,5 +267,6 @@ def load_ram_candidate_model(
         "backbone": "Swin-Large",
         "device": str(target_device),
         "status": "Validated",
+        "official_legacy_scale": official_legacy_scale,
     }
     return model, ram.get_transform(image_size=384), target_device, info

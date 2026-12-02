@@ -100,7 +100,7 @@ Observes the deployed RAM++ model for unusual operational or behavioural change 
 - **Drift signals:** tag-distribution Jensen-Shannon divergence, shift in tags per image, and input brightness/contrast shift, each compared against a baseline learned from the first `baseline_size` successful requests.
 - **Alerts:** configurable thresholds (`MonitorConfig`), per-signal cooldown, JSONL audit log at `results/monitoring/alerts.jsonl`.
 - **Incident Response hand-off:** alerts at severities in `forward_severities` (default `high`, `critical`) are appended to `results/monitoring/incident_queue.jsonl` with `status: needs_triage`. Drift alerts are explicitly labelled as signals to triage, **not proof of an attack**.
-- **Demo mode:** the dashboard can load clearly-labelled synthetic traffic (stable or drifting) to demonstrate the alerts without a model.
+- **Demo mode:** clearly-labelled synthetic traffic (stable or drifting) uses a separate in-memory monitor and is not forwarded to incident response. Live metrics exclude previously recorded demo events. Existing records are preserved; historical alerts without traffic provenance are excluded from the live alert view, and the historical incident queue may still contain demo-origin alerts.
 - **Limits:** input shift is measured against the model's own early traffic, not an external reference dataset; state is stored per process and on local disk.
 - **Tests:** `python -m pytest tests/test_runtime_monitoring.py`
 
@@ -190,7 +190,12 @@ and exhaustive across the vocabulary. The user must confirm this; the software
 cannot independently verify annotation truth or completeness.
 
 The RAM++ regression workspace defaults to a local image directory and also
-accepts uploaded image archives. The optional legacy CIFAR-10 image benchmark
+accepts uploaded image archives. Baseline and candidate checkpoints can be
+selected by local server path, avoiding the upload size limit. The installer-pinned
+official checkpoint uses the same initialized legacy reweight scale as upstream;
+other checkpoint weights remain subject to strict compatibility checks. Changing
+selections does not update the displayed result until the gate runs again.
+The optional legacy CIFAR-10 image benchmark
 (`data/ram_benchmark/`) requires the official CIFAR-10
 `data/cifar-10-batches-py/data_batch_1`, checked against
 torchvision's published MD5 before loading. Persisted image pixels and metadata
@@ -218,6 +223,13 @@ demonstration was used. Reusing a saved baseline snapshot requires a separately
 loaded candidate: a snapshot does not contain the original model. Provenance
 metadata describes the evaluation path; it does not independently verify the
 identity or training of an arbitrary model or uploaded snapshot.
+
+Gateway strict mode is opt-in: set `MODELSHIELD_STRICT_GATEWAY=1` to deny
+unregistered checkpoints. Registered checkpoints must pass admission regardless
+of this setting; issuing a passport requires valid checkpoint-bound evidence.
+The shared RAM++ model is reloaded when the configured checkpoint path, size,
+or modification time changes. Restart ModelShield after changing the RAM++
+source directory, since its Python modules are loaded at process startup.
 
 ---
 

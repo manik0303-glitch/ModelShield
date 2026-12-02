@@ -76,3 +76,11 @@ def get_ram_plus_config() -> Dict[str, object]:
             for name, settings in RAM_PLUS_CONFIG["attacks"].items()
         },
     }
+
+
+def get_ram_plus_model_identity(settings: Dict[str, object]) -> tuple:
+    """Identify the configured source and checkpoint for model cache invalidation."""
+    root = Path(str(settings["ram_root"])).resolve()
+    checkpoint = Path(str(settings["checkpoint_path"])).resolve()
+    stat = checkpoint.stat()
+    return str(root), str(checkpoint), stat.st_size, stat.st_mtime_ns

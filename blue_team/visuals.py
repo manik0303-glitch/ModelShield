@@ -93,22 +93,22 @@ def inject_clearance_css() -> None:
         }}
         .cc-node-step {{
             font-family: {MONO_STACK};
-            font-size: 8.5px;
+            font-size: 10px;
             letter-spacing: 0.08em;
             color: {P["muted"]};
             text-transform: uppercase;
         }}
         .cc-node-title {{
-            font-size: 11px;
+            font-size: 12px;
             font-weight: 600;
             color: {P["text_hi"]};
             margin: 3px 0 6px 0;
-            line-height: 1.25;
+            line-height: 1.3;
         }}
         .cc-pill {{
             display: inline-block;
             font-family: {MONO_STACK};
-            font-size: 8.5px;
+            font-size: 9.5px;
             font-weight: 600;
             padding: 2px 6px;
             border-radius: 2px;
@@ -135,7 +135,7 @@ def inject_clearance_css() -> None:
         }}
         .cc-cred-seal {{
             font-family: {MONO_STACK};
-            font-size: 10px;
+            font-size: 11px;
             font-weight: 600;
             padding: 5px 10px;
             border-radius: 2px;
@@ -149,14 +149,14 @@ def inject_clearance_css() -> None:
         }}
         .cc-k {{
             font-family: {MONO_STACK};
-            font-size: 8.5px;
+            font-size: 9.5px;
             text-transform: uppercase;
             letter-spacing: 0.08em;
             color: {P["muted"]};
         }}
         .cc-v {{
             font-family: {MONO_STACK};
-            font-size: 11px;
+            font-size: 12px;
             color: {P["text_hi"]};
             margin-top: 2px;
         }}

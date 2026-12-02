@@ -299,6 +299,22 @@ class TestTaggingRegressionGate(unittest.TestCase):
         self.assertEqual(result.verdict, GateVerdict.FAIL)
         self.assertTrue(any("out of valid percentage range" in f for f in result.failures))
 
+    def test_latency_and_sample_count_are_not_percentages(self):
+        snapshot = get_candidate_tagging_fixture(metric_overrides={
+            "median_latency_ms": 1738.01,
+            "n_images_with_gt": 200,
+        })
+        valid, errors, _ = validate_snapshot_integrity(snapshot, "Candidate")
+        self.assertTrue(valid, errors)
+
+        for key in ("median_latency_ms", "n_images_with_gt"):
+            with self.subTest(metric=key):
+                snapshot.metrics[key] = -1
+                valid, errors, _ = validate_snapshot_integrity(snapshot, "Candidate")
+                self.assertFalse(valid)
+                self.assertTrue(any(f"'{key}' must be non-negative" in error for error in errors))
+                snapshot.metrics[key] = 200
+
     def test_tagging_pgd_parameters_compatibility(self):
         """When both tagging snapshots have pgd_map, PGD steps mismatch must FAIL."""
         base = get_base_tagging_fixture()  # pgd_steps: 10

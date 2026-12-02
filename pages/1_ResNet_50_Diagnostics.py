@@ -7,9 +7,11 @@ import streamlit as st
 from evaluation.resnet_objects import DEFAULT_CHECKPOINT, diagnose
 
 
+from ui import workspace_kit as kit
 from ui.theme import apply_theme, sidebar_extra_link, topbar, workspace_header
 
 apply_theme("ResNet-50 Diagnostics")
+kit.inject_css()
 sidebar_extra_link("/", "OPS", "Mission Control")
 topbar("ResNet-50 Diagnostics", family="ResNet-50")
 workspace_header(
@@ -18,7 +20,7 @@ workspace_header(
     "The detector uses the labels to measure which clean predictions were correct.",
 )
 with st.container(border=True):
-    st.markdown("### Diagnostic Input")
+    kit.panel_head("01", "Diagnostic input", "1–8 labeled photos")
     checkpoint = st.text_input("Seven-class checkpoint", value=str(DEFAULT_CHECKPOINT))
     photos = st.file_uploader(
         "Labeled photos", type=["jpg", "jpeg", "png", "webp"], accept_multiple_files=True,
@@ -27,7 +29,7 @@ with st.container(border=True):
 examples = []
 if photos:
     with st.container(border=True):
-        st.markdown("### Sample Labels")
+        kit.section_head("02 / Labels", "Sample labels", f"{min(len(photos), 8)} of 8 photos")
         if len(photos) > 8:
             st.warning("Select at most eight photos.")
         label_columns = st.columns(min(4, len(photos)))
@@ -41,6 +43,19 @@ if photos:
                 )
             examples.append((photo, label))
 
+_labels_ready = bool(examples) and all(label is not None for _, label in examples)
+kit.workflow_rail(
+    ("Ingest", "Label", "Diagnose", "Report"),
+    ("done" if photos else "active",
+     "done" if _labels_ready else ("active" if photos else "idle"),
+     "active" if _labels_ready and len(photos) <= 8 else "idle",
+     "idle"),
+    (f"{len(photos)} photo(s)" if photos else "awaiting upload",
+     "complete" if _labels_ready else "select actual objects",
+     "ready" if _labels_ready and len(photos) <= 8 else "pending",
+     "generated after run"),
+)
+
 if st.button(
     "Run diagnostics",
     disabled=not examples or len(photos) > 8 or any(label is None for _, label in examples),
@@ -51,8 +66,8 @@ if st.button(
                 Path(checkpoint),
                 [(BytesIO(photo.getvalue()), label) for photo, label in examples],
             )
+        kit.section_head("03 / Result", "Diagnostic result", str(result.get("status", "")))
         with st.container(border=True):
-            st.markdown("### Diagnostic Result")
             st.subheader(result["status"])
             st.write(result["summary"])
             st.json(result, expanded=False)

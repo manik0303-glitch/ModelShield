@@ -2,9 +2,11 @@ import streamlit as st
 import torch
 import io
 import hashlib
+import time
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+from matplotlib.colors import to_hex
 from PIL import Image
 import os
 import json
@@ -18,12 +20,14 @@ from ui.theme import (
     workspace_header,
     sidebar_header,
     sidebar_extra_link,
+    team_switcher,
     render_table,
     render_bar_chart,
     render_line_chart,
     render_plotly,
 )
-from config import get_ram_plus_paths
+from ui.attack_replay import REPLAY_COLORMAP, perturbation_heatmap, replay_charts
+from config import get_ram_plus_config, get_ram_plus_model_identity, get_ram_plus_paths
 from model.load_model import (
     ModelConfigurationError,
     load_cifar10_model,
@@ -100,6 +104,10 @@ from evaluation.ram_gate_visuals import (
     render_tag_impact_and_forensics,
 )
 from blue_team.semantic_firewall.ui import render_semantic_firewall_workspace
+from ui import workspace_kit as kit
+from ui.adversarial_workspace import render_adversarial_workspace
+from ui.probe_workspace import render_probe_workspace
+from ui.tagging_workspace import render_tagging_workspace
 
 
 
@@ -111,8 +119,8 @@ st.set_page_config(
 )
 
 # -------------------- MODEL & DATA CACHING --------------------
-@st.cache_resource
-def _get_model_cached():
+@st.cache_resource(max_entries=1)
+def _get_model_cached(model_identity):
     model, device, tag_list, class_threshold, transform = load_ram_plus_model()
     model.eval()
     return model, device, tag_list, class_threshold, transform
@@ -121,11 +129,15 @@ def _get_model_cached():
 def get_model():
     from blue_team.enforcement import enforce_checkpoint_admission
 
+    try:
+        model_identity = get_ram_plus_model_identity(get_ram_plus_config())
+    except FileNotFoundError as exc:
+        raise ModelConfigurationError(f"RAM++ configuration is unavailable: {exc}") from exc
     enforce_checkpoint_admission(
         get_ram_plus_paths()["checkpoint_path"],
         operation="app_get_model",
     )
-    return _get_model_cached()
+    return _get_model_cached(model_identity)
 
 
 get_model.clear = _get_model_cached.clear
@@ -154,6 +166,172 @@ def tensor_to_display(tensor):
     # Unnormalize [0, 1] approximately for viewing
     img = tensor.detach().cpu()[0].permute(1, 2, 0).clamp(0, 1).numpy()
     return img
+
+
+def render_simulation_proof_cards(placeholder, cards):
+    styles = {
+        "PENDING": ("gray", "PENDING"),
+        "RUNNING": ("blue", "RUNNING"),
+        "PASS": ("green", "PASS"),
+        "FAIL": ("red", "FAIL"),
+        "INCONCLUSIVE": ("orange", "INCONCLUSIVE"),
+    }
+    with placeholder.container():
+        for start in range(0, len(cards), 3):
+            columns = st.columns(3)
+            for column, card in zip(columns, cards[start:start + 3]):
+                color, label = styles.get(card["status"], ("gray", "UNKNOWN"))
+                with column:
+                    with st.container(border=True):
+                        st.markdown(f"**{card['title']}**")
+                        st.markdown(f":{color}[**{label}**]")
+                        st.caption(card["details"])
+
+
+def render_attack_replay(placeholder, replay, step, sample_index, clean_images, clean_tags, tags, epsilon):
+    with placeholder.container():
+        st.markdown(f"**Recorded step {step}**")
+        columns = st.columns(2)
+        original = clean_images[sample_index]
+        for column, attack, title in zip(columns, ("pgd", "bpda"), ("Standard PGD", "BPDA PGD")):
+            frame = replay[attack][step]
+            image = frame["images"][sample_index]
+            predictions = frame["predictions"][sample_index].tolist()
+            added = [tags[i] for i, value in enumerate(predictions) if value and not clean_tags[i]]
+            removed = [tags[i] for i, value in enumerate(predictions) if not value and clean_tags[i]]
+            heatmap, max_deviation = perturbation_heatmap(image, original, epsilon)
+            norms = frame["gradient_norms"]
+            with column:
+                with st.container(border=True):
+                    st.markdown(f"**{title}**")
+                    image_col, noise_col = st.columns(2)
+                    with image_col:
+                        st.image(image.permute(1, 2, 0).numpy(), caption="Recorded attack image")
+                    with noise_col:
+                        if not np.isfinite(max_deviation):
+                            st.error("Perturbation contains non-finite values.")
+                        elif heatmap is None:
+                            st.info("No perturbation measured. All pixel changes are zero.")
+                        else:
+                            st.image(heatmap, caption="Perturbation relative to budget")
+                    st.caption(f"L-infinity deviation: {max_deviation:.6g} / budget {epsilon:.6g}")
+                    if not np.isfinite(max_deviation) or max_deviation > epsilon + 1e-6:
+                        st.error("This recorded step failed the perturbation budget check.")
+                    if norms is None:
+                        st.caption("Gradient for the next update: not measured (final step).")
+                    else:
+                        st.caption(f"Gradient L2 for next update: {norms[sample_index]:.3e}")
+                    st.write(f"Tags added: {', '.join(added) if added else 'None'}")
+                    st.write(f"Tags removed: {', '.join(removed) if removed else 'None'}")
+
+
+def run_probe_inference(image):
+    """Run the single-image RAM++ probe and return UI-ready score data."""
+    import time as _time
+
+    from blue_team.enforcement import enforce_checkpoint_admission
+
+    enforce_checkpoint_admission(
+        get_ram_plus_paths()["checkpoint_path"],
+        operation="streamlit_test_own_image",
+    )
+    model, device, tag_list, class_threshold, transform = get_model()
+    _, image_tensor = image_tensor_from_pil(image, transform)
+
+    started = _time.perf_counter()
+    logits, pred_binary = monitored_predict(
+        model, image_tensor, class_threshold, device, tag_list,
+        predict_fn=predict_multilabel,
+        source="test_own_image",
+    )
+    latency_ms = (_time.perf_counter() - started) * 1000.0
+
+    scores = logits.sigmoid()[0].cpu().numpy().astype(float)
+    pred_idx = (pred_binary[0] == 1).nonzero(as_tuple=True)[0].cpu().numpy()
+    if torch.is_tensor(class_threshold):
+        thresholds = class_threshold.detach().cpu().numpy().astype(float)
+    else:
+        thresholds = np.full(len(tag_list), float(class_threshold), dtype=float)
+
+    return {
+        "scores": scores,
+        "pred_idx": pred_idx,
+        "tags": list(tag_list),
+        "thresholds": thresholds,
+        "device": str(device),
+        "latency_ms": latency_ms,
+    }
+
+
+def run_rampp_tagging(image):
+    """Run RAM++ on a single image and return the raw tag response."""
+    import time as _time
+
+    from blue_team.enforcement import enforce_checkpoint_admission
+    from model.ram_loader import load_ram_model
+    from ram import inference
+
+    enforce_checkpoint_admission(
+        get_ram_plus_paths()["checkpoint_path"],
+        operation="streamlit_rampp_tagging",
+    )
+    started = _time.perf_counter()
+    model, preprocess, device = load_ram_model()
+    tensor = preprocess(image).unsqueeze(0).to(device)
+    tags_en, tags_cn = inference.inference_ram(tensor, model)
+    latency_ms = (_time.perf_counter() - started) * 1000.0
+
+    return {
+        "tags_en": tags_en,
+        "tags_cn": tags_cn,
+        "device": str(device),
+        "latency_ms": latency_ms,
+    }
+
+
+def run_adversarial_image(image, attack_type, epsilon_pixels, pgd_steps):
+    """Generate one multi-label adversarial example and return the tag diff."""
+    import time as _time
+
+    model, device, tag_list, class_threshold, transform = get_model()
+    resized_image, image_tensor_cpu = image_tensor_from_pil(image, transform)
+    epsilon = epsilon_pixels / 255.0
+
+    started = _time.perf_counter()
+    image_tensor = image_tensor_cpu.to(device)
+    logits_clean, pred_clean_bin = predict_multilabel(
+        model, image_tensor, threshold=class_threshold, device=device
+    )
+    attack_labels = pred_clean_bin.float()
+
+    if attack_type == "FGSM":
+        adv_tensor = fgsm_attack(
+            model, image_tensor, attack_labels, epsilon=epsilon, multi_label=True
+        )
+    else:
+        adv_tensor = pgd_attack(
+            model, image_tensor, attack_labels, epsilon=epsilon,
+            alpha=min(2 / 255, epsilon), steps=pgd_steps, random_start=True, multi_label=True,
+        )
+
+    logits_adv, pred_adv_bin = predict_multilabel(
+        model, adv_tensor, threshold=class_threshold, device=device
+    )
+    latency_ms = (_time.perf_counter() - started) * 1000.0
+
+    clean_tags = [tag_list[i] for i in (pred_clean_bin[0] == 1).nonzero(as_tuple=True)[0].cpu().numpy()]
+    adv_tags = [tag_list[i] for i in (pred_adv_bin[0] == 1).nonzero(as_tuple=True)[0].cpu().numpy()]
+
+    return {
+        "clean_tags": clean_tags,
+        "adv_tags": adv_tags,
+        "adv_image": tensor_to_display(adv_tensor),
+        "resized_image": resized_image,
+        "device": str(device),
+        "latency_ms": latency_ms,
+        "epsilon": epsilon,
+        "attack_type": attack_type,
+    }
 
 
 
@@ -246,7 +424,7 @@ def _render_cifar_regression_gate(device: torch.device):
     # TAB 1: LIVE MODEL EVALUATION (STAGES 1 - 4)
     # =========================================================================
     with tab_live:
-        st.subheader("Live Model Upload & Genuine Robustness Evaluation")
+        kit.section_head("01 / Live evaluation", "Live model upload & genuine robustness evaluation", "checkpoint → gate verdict")
         st.write(
             "Upload a new PyTorch model checkpoint (.pt or .pth) to automatically evaluate it on CIFAR-10 "
             "alongside the baseline model. Generates standardized evaluation snapshots and computes "
@@ -259,7 +437,7 @@ def _render_cifar_regression_gate(device: torch.device):
 
         # STAGE 1: SELECT BASELINE
         with col_st1:
-            st.markdown("#### Stage 1 – Select Baseline Model")
+            kit.panel_head("Stage 1", "Select baseline model")
             base_option = st.radio(
                 "Baseline Model Source",
                 [
@@ -328,7 +506,7 @@ def _render_cifar_regression_gate(device: torch.device):
 
         # STAGE 2: UPLOAD CANDIDATE
         with col_st2:
-            st.markdown("#### Stage 2 – Upload Candidate Model")
+            kit.panel_head("Stage 2", "Upload candidate model")
             cand_upload = st.file_uploader(
                 "Upload Candidate PyTorch Checkpoint (.pt, .pth)",
                 type=["pt", "pth"],
@@ -387,7 +565,7 @@ def _render_cifar_regression_gate(device: torch.device):
 
         # STAGE 3: CONFIGURE EVALUATION
         st.markdown("---")
-        st.markdown("#### Stage 3 – Configure Evaluation Settings")
+        kit.panel_head("Stage 3", "Configure evaluation settings")
         st.caption("Settings will be strictly applied to both Baseline and Candidate models for condition equality.")
 
         cfg_c1, cfg_c2, cfg_c3, cfg_c4 = st.columns(4)
@@ -413,7 +591,7 @@ def _render_cifar_regression_gate(device: torch.device):
 
         # STAGE 4: RUN EVALUATION
         st.markdown("---")
-        st.markdown("#### Stage 4 – Run Live Evaluation")
+        kit.panel_head("Stage 4", "Run live evaluation")
 
         can_execute_live = candidate_model_loaded is not None or cand_upload is not None
 
@@ -502,7 +680,7 @@ def _render_cifar_regression_gate(device: torch.device):
     # TAB 2: MANUAL SNAPSHOT COMPARISON & JSON UPLOAD
     # =========================================================================
     with tab_manual:
-        st.subheader("Manual Evaluation Snapshots & JSON Upload")
+        kit.panel_head("Manual", "Evaluation snapshots & JSON upload")
         st.write(
             "Load existing evaluation snapshots from completed CIFAR-10 evaluation sessions or upload "
             "standardized JSON snapshot files directly."
@@ -518,7 +696,7 @@ def _render_cifar_regression_gate(device: torch.device):
         col_base, col_cand = st.columns(2)
 
         with col_base:
-            st.subheader("1. Baseline Snapshot")
+            kit.panel_head("01", "Baseline snapshot")
             if base_snap is not None:
                 st.success(f"**Loaded:** `{base_snap.metadata.model_name}`")
                 st.caption(
@@ -592,7 +770,7 @@ def _render_cifar_regression_gate(device: torch.device):
                     st.error(f"Failed to parse JSON file: {exc}")
 
         with col_cand:
-            st.subheader("2. Candidate Snapshot")
+            kit.panel_head("02", "Candidate snapshot")
             if cand_snap is not None:
                 st.success(f"**Loaded:** `{cand_snap.metadata.model_name}`")
                 st.caption(
@@ -731,7 +909,7 @@ def _render_cifar_regression_gate(device: torch.device):
     # STAGE 5: COMPARE RESULTS
     res: RegressionGateResult | None = st.session_state.get("gate_cifar_result")
     if res is not None:
-        st.markdown("### Stage 5 – Regression Comparison Results")
+        kit.section_head("Stage 5", "Regression comparison results", "baseline vs candidate")
         if res.verdict == GateVerdict.PASS:
             st.success(f"### {res.verdict.value} ✅\n\n{res.summary}")
         elif res.verdict == GateVerdict.WARN:
@@ -739,7 +917,7 @@ def _render_cifar_regression_gate(device: torch.device):
         else:
             st.error(f"### {res.verdict.value} ❌\n\n{res.summary}")
 
-        st.subheader("Comparative Metric Analysis")
+        kit.section_head("Metrics", "Comparative metric analysis", "baseline vs candidate")
         if res.metric_deltas:
             rows = []
             for k, delta in res.metric_deltas.items():
@@ -796,7 +974,7 @@ def _render_cifar_regression_gate(device: torch.device):
                 )
 
         # STAGE 6: EXPORT REPORT
-        st.markdown("### Stage 6 – Export Evaluation Artifacts")
+        kit.section_head("Stage 6", "Export evaluation artifacts", "JSON · Markdown · snapshots")
         json_report = export_gate_report_json(res)
         md_report = export_gate_report_markdown(res)
 
@@ -852,7 +1030,7 @@ def _render_ram_regression_gate(device: torch.device):
     # TAB 1: LIVE MODEL EVALUATION (STAGES 1 - 4)
     # =========================================================================
     with tab_live:
-        st.subheader("Live RAM++ Model Comparison & Noise Stability")
+        kit.section_head("01 / Live evaluation", "Live RAM++ model comparison & noise stability", "seeded noise · tag stability")
         st.write(
             "Compare **RAM++ (`ram_plus`)** checkpoints on selected images with seeded random noise. "
             "The gate reports tag stability and regression signals, not adversarial robustness or ground-truth accuracy."
@@ -870,18 +1048,20 @@ def _render_ram_regression_gate(device: torch.device):
 
         # STAGE 1: SELECT BASELINE
         with col_st1:
-            st.markdown("#### Stage 1 – Select Baseline Model")
+            kit.panel_head("Stage 1", "Select baseline model")
             base_option = st.radio(
                 "Baseline Model Source",
                 [
                     "Pretrained RAM++ Swin-Large (Official Baseline)",
                     "Reuse Active / Saved Baseline Snapshot",
                     "Upload Custom Baseline Checkpoint (.pt / .pth)",
+                    "Use Local Baseline Checkpoint (.pt / .pth)",
                 ],
                 key="ram_live_base_option",
             )
 
             baseline_model_loaded = None
+            baseline_local_path = None
             baseline_name_resolved = "RAMPlus_SwinLarge_Official"
             baseline_arch_resolved = "ram_plus_swin_large"
             ram_pth = get_ram_plus_paths()["checkpoint_path"]
@@ -906,6 +1086,19 @@ def _render_ram_regression_gate(device: torch.device):
                 else:
                     st.warning("No RAM++ baseline snapshot saved yet. Run live evaluation below or upload a snapshot in Tab 2.")
 
+            elif base_option == "Use Local Baseline Checkpoint (.pt / .pth)":
+                base_path_text = st.text_input(
+                    "Local baseline checkpoint path", key="ram_live_base_path",
+                    help="Path on the machine running ModelShield; weights are loaded only when evaluation starts.",
+                ).strip()
+                if base_path_text:
+                    baseline_local_path = Path(base_path_text).expanduser()
+                    baseline_ckpt_resolved = baseline_local_path.name
+                    baseline_name_resolved = baseline_local_path.stem
+                    if not baseline_local_path.is_file():
+                        st.error("Local baseline checkpoint does not exist or is not a file.")
+                else:
+                    st.info("Enter the path to a local RAM++ checkpoint.")
             else:  # Custom baseline checkpoint
                 base_upload = st.file_uploader(
                     "Upload Baseline RAM++ Checkpoint (.pt, .pth)",
@@ -923,12 +1116,14 @@ def _render_ram_regression_gate(device: torch.device):
                             architecture="ram_plus",
                         )
                         st.success(f"✅ Custom baseline checkpoint verified ({base_info.get('architecture')}) on {base_dev}.")
+                        if base_info.get("official_legacy_scale"):
+                            st.caption("The verified official checkpoint uses upstream's initialized reweight scale.")
                     except Exception as exc:
                         st.error(f"Failed to load baseline checkpoint: {exc}")
 
         # STAGE 2: UPLOAD CANDIDATE
         with col_st2:
-            st.markdown("#### Stage 2 – Upload Candidate Model")
+            kit.panel_head("Stage 2", "Upload candidate model")
             cand_arch_choice = st.selectbox(
                 "Candidate Architecture",
                 [
@@ -944,6 +1139,7 @@ def _render_ram_regression_gate(device: torch.device):
             candidate_arch_resolved = "ram_swin_large" if is_orig_ram_coming_soon else "ram_plus_swin_large"
 
             candidate_model_loaded = None
+            candidate_local_path = None
             candidate_name_resolved = "RAMPlus_SelfConsistency_Candidate"
             candidate_ckpt_resolved = ram_pth.name
             cand_mode = "Baseline as Candidate (Self-Consistency Demo)"
@@ -960,6 +1156,7 @@ def _render_ram_regression_gate(device: torch.device):
                     "Simulated Moderate Degradation (25% Tag Drop — Controlled Demo)",
                     "Simulated Severe Degradation (75% Tag Drop — Controlled Demo)",
                     "Upload Custom RAM++ Checkpoint (.pt / .pth)",
+                    "Use Local RAM++ Checkpoint (.pt / .pth)",
                 ]
 
                 cand_mode = st.radio(
@@ -993,11 +1190,27 @@ def _render_ram_regression_gate(device: torch.device):
                                 architecture="ram_plus",
                             )
                             st.success(f"✅ Candidate verified: {cand_info.get('architecture')} on {cand_dev}.")
+                            if cand_info.get("official_legacy_scale"):
+                                st.caption("The verified official checkpoint uses upstream's initialized reweight scale.")
                         except Exception as exc:
                             candidate_model_loaded = None
                             st.error(f"❌ Candidate verification failed: {exc}")
                     else:
                         st.info("Upload a candidate RAM++ PyTorch checkpoint (.pt, .pth) to evaluate.")
+
+                elif cand_mode == "Use Local RAM++ Checkpoint (.pt / .pth)":
+                    cand_path_text = st.text_input(
+                        "Local candidate checkpoint path", key="ram_live_candidate_path",
+                        help="Path on the machine running ModelShield; weights are loaded only when evaluation starts.",
+                    ).strip()
+                    if cand_path_text:
+                        candidate_local_path = Path(cand_path_text).expanduser()
+                        candidate_ckpt_resolved = candidate_local_path.name
+                        candidate_name_resolved = candidate_local_path.stem
+                        if not candidate_local_path.is_file():
+                            st.error("Local candidate checkpoint does not exist or is not a file.")
+                    else:
+                        st.info("Enter the path to a local RAM++ checkpoint.")
 
                 elif cand_mode == "Simulated Moderate Degradation (25% Tag Drop — Controlled Demo)":
                     candidate_name_resolved = st.text_input(
@@ -1036,7 +1249,7 @@ def _render_ram_regression_gate(device: torch.device):
 
         # STAGE 3: CONFIGURE EVALUATION
         st.markdown("---")
-        st.markdown("#### Stage 3 – Configure Evaluation Settings")
+        kit.panel_head("Stage 3", "Configure evaluation settings")
         st.caption("The same selected images and seeded random noise are used for both models. This is not an adversarial attack.")
 
         cfg_c1, cfg_c2, cfg_c3 = st.columns(3)
@@ -1073,7 +1286,7 @@ def _render_ram_regression_gate(device: torch.device):
 
         # STAGE 4: RUN EVALUATION
         st.markdown("---")
-        st.markdown("#### Stage 4 – Run Live Evaluation")
+        kit.panel_head("Stage 4", "Run live evaluation")
 
         is_demo_candidate = cand_mode in (
             "Baseline as Candidate (Self-Consistency Demo)",
@@ -1088,7 +1301,10 @@ def _render_ram_regression_gate(device: torch.device):
         can_execute_live = (not is_orig_ram_coming_soon) and (
             (is_demo_candidate and base_option != "Reuse Active / Saved Baseline Snapshot")
             or (candidate_model_loaded is not None)
+            or (candidate_local_path is not None and candidate_local_path.is_file())
         )
+        if base_option == "Use Local Baseline Checkpoint (.pt / .pth)":
+            can_execute_live = can_execute_live and baseline_local_path is not None and baseline_local_path.is_file()
 
         if st.button("🚀 Evaluate RAM++ Models & Run Security Gate", type="primary", key="ram_btn_run_live_eval", disabled=not can_execute_live):
             st.session_state["gate_ram_result"] = None
@@ -1142,13 +1358,34 @@ def _render_ram_regression_gate(device: torch.device):
                     b_model = baseline_model_loaded
                     if b_model is None:
                         raise ValueError("Custom baseline model checkpoint was not loaded successfully.")
+                elif base_option == "Use Local Baseline Checkpoint (.pt / .pth)":
+                    update_progress("Loading local RAM++ baseline model...", 0.15)
+                    b_model, ram_preprocess, ram_device, base_info = load_ram_candidate_model(
+                        baseline_local_path, device=str(device), architecture="ram_plus",
+                    )
+                    if base_info.get("official_legacy_scale"):
+                        st.caption("The verified official baseline uses upstream's initialized reweight scale.")
                 else:
                     update_progress("Loading official RAM++ Swin-Large baseline model...", 0.15)
                     b_model, ram_preprocess, ram_device = load_ram_model()
 
                 # 3. Resolve candidate model
                 c_model = candidate_model_loaded
-                if cand_mode == "Baseline as Candidate (Self-Consistency Demo)":
+                if cand_mode == "Use Local RAM++ Checkpoint (.pt / .pth)":
+                    baseline_path = (
+                        ram_pth if base_option == "Pretrained RAM++ Swin-Large (Official Baseline)"
+                        else baseline_local_path
+                    )
+                    if b_model is not None and baseline_path is not None and candidate_local_path.resolve() == baseline_path.resolve():
+                        c_model = b_model
+                    else:
+                        update_progress("Loading local RAM++ candidate model...", 0.25)
+                        c_model, _, ram_device, cand_info = load_ram_candidate_model(
+                            candidate_local_path, device=str(device), architecture=cand_arch_key,
+                        )
+                        if cand_info.get("official_legacy_scale"):
+                            st.caption("The verified official candidate uses upstream's initialized reweight scale.")
+                elif cand_mode == "Baseline as Candidate (Self-Consistency Demo)":
                     if b_model is not None:
                         c_model = b_model
                     else:
@@ -1237,7 +1474,7 @@ def _render_ram_regression_gate(device: torch.device):
     # TAB 2: MANUAL SNAPSHOT COMPARISON & JSON UPLOAD
     # =========================================================================
     with tab_manual:
-        st.subheader("Manual Evaluation Snapshots & JSON Upload")
+        kit.panel_head("Manual", "Evaluation snapshots & JSON upload")
         st.write(
             "Load existing evaluation snapshots from completed RAM++ evaluation sessions or upload "
             "standardized JSON snapshot files directly."
@@ -1253,7 +1490,7 @@ def _render_ram_regression_gate(device: torch.device):
         col_base, col_cand = st.columns(2)
 
         with col_base:
-            st.subheader("1. Baseline Snapshot")
+            kit.panel_head("01", "Baseline snapshot")
             if base_snap is not None:
                 st.success(f"**Loaded:** `{base_snap.metadata.model_name}`")
                 task_badge = f"Task: **{base_snap.metadata.task_type}** · " if getattr(base_snap.metadata, "task_type", None) else ""
@@ -1313,7 +1550,7 @@ def _render_ram_regression_gate(device: torch.device):
                     st.error(f"Failed to parse JSON file: {exc}")
 
         with col_cand:
-            st.subheader("2. Candidate Snapshot")
+            kit.panel_head("02", "Candidate snapshot")
             if cand_snap is not None:
                 st.success(f"**Loaded:** `{cand_snap.metadata.model_name}`")
                 c_task_badge = f"Task: **{cand_snap.metadata.task_type}** · " if getattr(cand_snap.metadata, "task_type", None) else ""
@@ -1496,7 +1733,7 @@ def _render_ram_regression_gate(device: torch.device):
         active_sc = st.session_state.get("active_semantic_result")
         if active_sc is not None:
             st.markdown("---")
-            st.subheader("Semantic Consistency Findings")
+            kit.section_head("RAM++", "Semantic consistency findings", "tag stability under noise")
 
             min_th_val = float(st.session_state.get("ram_th_min_semantic", 60.0))
             is_pass = active_sc.semantic_consistency >= min_th_val
@@ -1565,7 +1802,11 @@ def _render_ram_regression_gate(device: torch.device):
     # STAGE 5: COMPARE RESULTS
     res: RegressionGateResult | None = st.session_state.get("gate_ram_result")
     if res is not None:
-        st.markdown("### Stage 5 – Security Investigation & Regression Results")
+        kit.section_head("Stage 5", "Security investigation & regression results", "RAM++ gate verdict")
+        st.caption(
+            "These are results from the last completed evaluation of the displayed snapshots. "
+            "Changing model, dataset, or policy selections does not update them until you run the gate again."
+        )
         render_execution_pipeline(gate_result=res)
         render_model_identity_panels(res.baseline_metadata, res.candidate_metadata)
         render_security_verdict_panel(res)
@@ -1575,7 +1816,7 @@ def _render_ram_regression_gate(device: torch.device):
 
         render_tag_impact_and_forensics(st.session_state.get("gate_ram_forensics"))
 
-        st.subheader("Comparative Metric Analysis")
+        kit.section_head("Metrics", "Comparative metric analysis", "baseline vs candidate")
         if res.metric_deltas:
             rows = []
             for k, delta in res.metric_deltas.items():
@@ -1648,10 +1889,10 @@ def _render_ram_regression_gate(device: torch.device):
             sc_stat = sc_info.get("status", "UNKNOWN")
             if sc_stat == "PASS":
                 st.success(f"**PASS ✅**: {sc_info.get('summary')}")
-            elif sc_stat == "WARN":
-                st.warning(f"**WARN ⚠️**: {sc_info.get('summary')}")
-            else:
+            elif sc_stat == "FAIL":
                 st.error(f"**FAIL ❌**: {sc_info.get('summary')}")
+            else:
+                st.warning(f"**{sc_stat} ⚠️**: {sc_info.get('summary')}")
 
             cand_score = sc_info.get("candidate_consistency")
             if cand_score is not None:
@@ -1664,7 +1905,7 @@ def _render_ram_regression_gate(device: torch.device):
                 )
 
         # STAGE 6: EXPORT REPORT
-        st.markdown("### Stage 6 – Export Evaluation Artifacts")
+        kit.section_head("Stage 6", "Export evaluation artifacts", "JSON · Markdown · snapshots")
         json_report = export_gate_report_json(res)
         md_report = export_gate_report_markdown(res)
 
@@ -1707,10 +1948,22 @@ def _render_ram_regression_gate(device: torch.device):
 
 
 def render_regression_gate_workspace():
+    kit.inject_css()
     workspace_header(
         "Model Security Regression Gate", "Model Security Regression Gate",
         "Compare model evaluation snapshots, check their conditions, and report regression signals. "
         "The evidence depends on the selected evaluation and its documented limitations.",
+    )
+
+    _gate_has_result = (
+        st.session_state.get("gate_cifar_result") is not None
+        or st.session_state.get("gate_ram_result") is not None
+    )
+    kit.workflow_rail(
+        ("Family", "Configure", "Evaluate", "Verdict"),
+        ("done", "done", "done", "active") if _gate_has_result else ("active", "idle", "idle", "idle"),
+        ("selected", "ready", "complete", "review ready") if _gate_has_result
+        else ("choose family", "pending", "pending", "pending"),
     )
 
     model_family = st.radio(
@@ -1747,18 +2000,64 @@ WORKSPACES = [
     "🛡️ Semantic Security Firewall",
     "Runtime Monitoring",
 ]
-sidebar_header(len(WORKSPACES))
-page = st.sidebar.radio("Missions", WORKSPACES, label_visibility="collapsed")
-st.sidebar.caption("RAM++ · CIFAR-10 · BLUE TEAM")
+
+# Team split: Red Team exposes every attack surface, Blue Team every defence
+# and governance surface.  The mission rail only lists the active team.
+TEAM_WORKSPACES = {
+    "Red Team": [
+        "RAM++ Image Tagging",
+        "Test Your Own Image",
+        "Create an Adversarial Image",
+        "Dataset Tagging Robustness",
+        "Gradient Masking Lab",
+        "Test CIFAR-10 Dataset",
+    ],
+    "Blue Team": [
+        "Security Passport & Gateway",
+        "Model Security Regression Gate",
+        "Defense Verification Lab",
+        "🛡️ Semantic Security Firewall",
+        "Runtime Monitoring",
+    ],
+}
+TEAM_MODES = list(TEAM_WORKSPACES)
+TEAM_CAPTIONS = {
+    "Red Team": "ATTACK SURFACES · RECON · ROBUSTNESS",
+    "Blue Team": "DEFENCE · GOVERNANCE · MONITORING",
+}
+
+
+def _on_team_mode_change() -> None:
+    """Reset the mission selection when the team switch changes."""
+    st.session_state.pop("ms_mission", None)
+
+
+mode = team_switcher(
+    TEAM_MODES,
+    default="Red Team",
+    key="ms_team_mode",
+    on_change=_on_team_mode_change,
+)
+team_workspaces = TEAM_WORKSPACES.get(mode, WORKSPACES)
+if st.session_state.get("ms_mission") not in team_workspaces:
+    st.session_state["ms_mission"] = team_workspaces[0]
+sidebar_header(len(team_workspaces))
+page = st.sidebar.radio(
+    "Missions",
+    team_workspaces,
+    key="ms_mission",
+    label_visibility="collapsed",
+)
+st.sidebar.caption(TEAM_CAPTIONS.get(mode, ""))
 sidebar_extra_link("/ResNet_50_Diagnostics", "R50", "ResNet-50 Diagnostics")
-apply_theme(page)
+apply_theme(page, team=mode)
 family = (
     "CIFAR-10" if page in ("Test CIFAR-10 Dataset", "Defense Verification Lab")
     else "RAM++ / CIFAR-10" if page == "Model Security Regression Gate"
     else "RAM++ · BLUE TEAM" if page == "Security Passport & Gateway"
     else "RAM++"
 )
-topbar(page, family=family)
+topbar(page, family=family, team=mode)
 
 
 # -------------------- OPTION 0: BLUE TEAM SECURITY PASSPORT & GATEWAY --------------------
@@ -1770,173 +2069,31 @@ if page == "Security Passport & Gateway":
 
 # -------------------- OPTION 1: TEST OWN IMAGE --------------------
 elif page == "Test Your Own Image":
-    workspace_header(
-        page, "Test Your Own Image",
-        "Upload an image to inspect RAM++ predicted tags and confidence levels. "
-        "Images are transformed to 384×384 standard resolution.",
-    )
-    uploaded_file = st.file_uploader(
-        "Choose an image (JPG, JPEG, or PNG)",
-        type=["jpg", "jpeg", "png"],
-        key="predict_upload",
-    )
-
-    if uploaded_file is not None:
-        try:
-            original_image = Image.open(uploaded_file).convert("RGB")
-            model, device, tag_list, class_threshold, transform = get_model()
-            resized_image, image_tensor = image_tensor_from_pil(original_image, transform)
-
-            col1, col2 = st.columns(2)
-            with col1:
-                st.image(original_image, caption="Uploaded image", use_container_width=True)
-            with col2:
-                st.image(resized_image, caption="RAM++ input (384 × 384)", use_container_width=True)
-
-            if st.button("Run RAM++ Recognition", type="primary", key="test_own_image"):
-                from blue_team.enforcement import enforce_checkpoint_admission
-
-                enforce_checkpoint_admission(
-                    get_ram_plus_paths()["checkpoint_path"],
-                    operation="streamlit_test_own_image",
-                )
-                with st.spinner("Executing RAM++ forward pass..."):
-                    logits, pred_binary = monitored_predict(
-                        model, image_tensor, class_threshold, device, tag_list,
-                        predict_fn=predict_multilabel,
-                    )
-                    probs = logits.sigmoid()[0].cpu().numpy()
-                    pred_tags_idx = (pred_binary[0] == 1).nonzero(as_tuple=True)[0].cpu().numpy()
-
-                st.subheader("Recognized Tags")
-                if len(pred_tags_idx) > 0:
-                    detected_tags = [tag_list[i] for i in pred_tags_idx]
-                    detected_confs = [probs[i] * 100 for i in pred_tags_idx]
-                    tag_df = pd.DataFrame({
-                        "Tag": detected_tags,
-                        "Confidence (%)": [round(c, 2) for c in detected_confs],
-                    }).sort_values("Confidence (%)", ascending=False)
-                    render_table(
-                        tag_df,
-                        title="Recognized tags",
-                        numeric_columns=["Confidence (%)"],
-                        max_rows=50,
-                    )
-                    render_bar_chart(
-                        tag_df.set_index("Tag"),
-                        title="Tag confidence",
-                        horizontal=True,
-                        height=240,
-                    )
-                else:
-                    st.info("No tags crossed the confidence threshold for this image.")
-        except Exception as exc:
-            st.error(f"Error evaluating image: {exc}")
-    else:
-        st.info("Upload an image to begin.")
+    render_probe_workspace(run_probe_inference)
 
 
 # -------------------- OPTION 2: CREATE ADVERSARIAL IMAGE --------------------
 elif page == "Create an Adversarial Image":
-    workspace_header(
-        page, "Create an Adversarial Image",
-        "Generate multi-label adversarial perturbations against RAM++ using FGSM or PGD "
-        "guided by binary cross-entropy with logits (tag-flipping attack).",
+    render_adversarial_workspace(
+        run_adversarial_image,
+        get_mapping,
+        ATLAS_RELEASE,
     )
-    uploaded_file = st.file_uploader(
-        "Choose an image", type=["jpg", "jpeg", "png"], key="attack_upload"
-    )
-    attack_type = st.selectbox("Attack method", ["FGSM", "PGD"], key="attack_method")
-    epsilon_pixels = st.slider(
-        "Perturbation budget (epsilon, pixel levels / 255)",
-        min_value=1, max_value=16, value=4, key="custom_epsilon_slider",
-    )
-    epsilon = epsilon_pixels / 255.0
-    pgd_steps = 10
-    if attack_type == "PGD":
-        pgd_steps = st.slider("PGD iterations", min_value=1, max_value=20, value=10)
-
-    if uploaded_file is not None:
-        try:
-            original_image = Image.open(uploaded_file).convert("RGB")
-            model, device, tag_list, class_threshold, transform = get_model()
-            resized_image, image_tensor_cpu = image_tensor_from_pil(original_image, transform)
-
-            col1, col2 = st.columns(2)
-            with col1:
-                st.image(original_image, caption="Uploaded image", use_container_width=True)
-            with col2:
-                st.image(resized_image, caption="RAM++ input (384 × 384)", use_container_width=True)
-
-            if st.button("Generate Adversarial Image", type="primary"):
-                with st.spinner("Generating adversarial perturbation..."):
-                    image_tensor = image_tensor_cpu.to(device)
-                    # Clean predictions as target reference
-                    logits_clean, pred_clean_bin = predict_multilabel(
-                        model, image_tensor, threshold=class_threshold, device=device
-                    )
-                    attack_labels = pred_clean_bin.float()
-
-                    if attack_type == "FGSM":
-                        adv_tensor = fgsm_attack(
-                            model, image_tensor, attack_labels, epsilon=epsilon, multi_label=True
-                        )
-                    else:
-                        adv_tensor = pgd_attack(
-                            model, image_tensor, attack_labels, epsilon=epsilon,
-                            alpha=min(2 / 255, epsilon), steps=pgd_steps, random_start=True, multi_label=True
-                        )
-
-                    logits_adv, pred_adv_bin = predict_multilabel(
-                        model, adv_tensor, threshold=class_threshold, device=device
-                    )
-
-                clean_tags = [tag_list[i] for i in (pred_clean_bin[0] == 1).nonzero(as_tuple=True)[0].cpu().numpy()]
-                adv_tags = [tag_list[i] for i in (pred_adv_bin[0] == 1).nonzero(as_tuple=True)[0].cpu().numpy()]
-
-                dropped_tags = set(clean_tags) - set(adv_tags)
-                added_tags = set(adv_tags) - set(clean_tags)
-
-                st.subheader("Attack Outcomes")
-                r1, r2 = st.columns(2)
-                with r1:
-                    st.image(resized_image, caption="Original Input", use_container_width=True)
-                    st.write(f"**Clean Tags:** {', '.join(clean_tags) if clean_tags else 'None'}")
-                with r2:
-                    st.image(tensor_to_display(adv_tensor), caption=f"{attack_type} Adversarial Image", use_container_width=True)
-                    st.write(f"**Adversarial Tags:** {', '.join(adv_tags) if adv_tags else 'None'}")
-
-                if dropped_tags:
-                    st.warning(f"🔻 **Tags Suppressed by Attack:** {', '.join(dropped_tags)}")
-                if added_tags:
-                    st.warning(f"🔺 **Newly Detected Tags:** {', '.join(added_tags)}")
-                    st.caption("New tags differ from the clean prediction; their truth has not been verified.")
-                if not dropped_tags and not added_tags:
-                    st.info("Tag set remained unchanged under this perturbation budget.")
-
-                attack_mapping = get_mapping(f"{attack_type.lower()}_tag_suppression")
-                evasion_mapping = get_mapping("evasion_goal")
-                st.subheader("MITRE ATLAS Mapping")
-                st.markdown(
-                    f"- **{attack_mapping.technique_id} — {attack_mapping.technique_name}**: "
-                    f"simulated white-box {attack_type} attack.\n"
-                    f"- **{evasion_mapping.technique_id} — {evasion_mapping.technique_name}**: "
-                    "evasion goal; "
-                    f"{'predicted tags changed' if dropped_tags or added_tags else 'no predicted tag changes observed'}."
-                )
-                st.caption(
-                    f"ATLAS registry {ATLAS_RELEASE}. This describes this single-image attack, "
-                    "not a CI gate verdict or a security certification."
-                )
-        except Exception as exc:
-            st.error(f"Adversarial generation failed: {exc}")
 
 
 # -------------------- OPTION 3: DATASET TAGGING ROBUSTNESS --------------------
 elif page == "Dataset Tagging Robustness":
+    kit.inject_css()
     workspace_header(
         page, "Dataset Tagging Robustness & Gradient Masking Diagnostics",
         "Audit RAM++ across a whole annotated image set and diagnose gradient masking.",
+    )
+    _ram_has_results = st.session_state.get("ram_eval_results") is not None
+    kit.workflow_rail(
+        ("Ingest", "Attest", "Evaluate", "Review"),
+        ("done", "done", "done", "active") if _ram_has_results else ("active", "idle", "idle", "idle"),
+        ("dataset configured", "confirmed", "complete", "review ready") if _ram_has_results
+        else ("locate dataset", "pending", "pending", "pending"),
     )
     st.caption(
         "Evaluates RAM++ multi-label tagging robustness against user-supplied JSON annotations "
@@ -1945,6 +2102,7 @@ elif page == "Dataset Tagging Robustness":
         "and code cannot independently verify annotation truth or exhaustiveness."
     )
 
+    kit.section_head("01 / Ingest", "Dataset source", "TaggedImageDataset · JSON annotations")
     ds_col1, ds_col2, ds_col3 = st.columns([2, 2, 1])
     with ds_col1:
         annotation_path_input = st.text_input(
@@ -2059,6 +2217,7 @@ elif page == "Dataset Tagging Robustness":
         key="ds_annotations_confirmed",
     )
 
+    kit.section_head("02 / Attack", "Evaluation settings", "L∞ · FGSM + PGD")
     dataset_epsilon_pixels = st.slider(
         "Attack epsilon (pixel levels / 255)", min_value=1, max_value=16, value=4, key="ds_eps"
     )
@@ -2188,7 +2347,11 @@ elif page == "Dataset Tagging Robustness":
         diag = st.session_state["ram_diag_results"]
         prov = diag.get("provenance", {})
 
-        st.subheader("Multi-Label Ground-Truth Robustness")
+        kit.section_head(
+            "03 / Batch evaluation",
+            "Multi-label ground-truth robustness",
+            f"{prov.get('loaded_sample_count', 'N/A')} samples · ε {dataset_epsilon_pixels}/255",
+        )
         st.caption(
             f"Model: RAM++ ({prov.get('checkpoint', dataset_checkpoint)}); "
             f"source: {prov.get('input_source', 'TaggedImageDataset')}; "
@@ -2206,14 +2369,17 @@ elif page == "Dataset Tagging Robustness":
             if worst_asr is not None
             else "Unavailable (0 clean-correct)"
         )
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Clean Exact-Match Accuracy", f"{res['clean_accuracy']:.2f}%")
-        c2.metric("FGSM Exact-Match Accuracy", f"{res['fgsm_accuracy']:.2f}%")
-        c3.metric("PGD Exact-Match Accuracy", f"{res['pgd_accuracy']:.2f}%")
-        c4.metric("Worst-Case Attack Success Rate", worst_asr_display)
+        kit.metrics_strip(
+            [
+                ("Clean exact-match", f"{res['clean_accuracy']:.2f}%", "before attack", ""),
+                ("FGSM exact-match", f"{res['fgsm_accuracy']:.2f}%", "single-step attack", ""),
+                ("PGD exact-match", f"{res['pgd_accuracy']:.2f}%", "iterative attack", ""),
+                ("Worst-case ASR", worst_asr_display, "across tested attacks", "amber"),
+            ]
+        )
 
         st.divider()
-        st.subheader("Gradient-Masking Diagnostic Verdict for RAM++")
+        kit.section_head("04 / Diagnostic verdict", "Gradient-masking diagnostics for RAM++", "heuristic signals")
         status = diag.get("status", "INCONCLUSIVE")
         summary = diag.get("summary", "")
 
@@ -2230,19 +2396,22 @@ elif page == "Dataset Tagging Robustness":
                 st.markdown(f"- {r}")
 
         signals = diag.get("signals", {})
-        st.subheader("Diagnostic Measurements")
-        m1, m2, m3, m4 = st.columns(4)
+        kit.section_head("05 / Measurements", "Diagnostic measurements", "higher signal = stronger masking evidence")
         med_l2 = signals.get("gradient_health", {}).get("median_l2_norm")
-        m1.metric("Median Input Grad L2", f"{med_l2:.4e}" if med_l2 is not None else "N/A")
         ray_slope = signals.get("loss_landscape_ray", {}).get("slope")
-        m2.metric("Loss Ray Slope (Delta L)", f"{ray_slope:+.4f}" if ray_slope is not None else "N/A")
         p_spread = signals.get("pgd_restart_sensitivity", {}).get("spread_percentage_points")
-        m3.metric("PGD Restart Spread", f"{p_spread:.2f}%" if p_spread is not None else "N/A")
         fgsm_pgd_delta = signals.get("fgsm_vs_pgd", {}).get("delta")
-        m4.metric("FGSM vs PGD Delta", f"{fgsm_pgd_delta:+.2f}%" if fgsm_pgd_delta is not None else "N/A")
+        kit.metrics_strip(
+            [
+                ("Median input grad L2", f"{med_l2:.4e}" if med_l2 is not None else "N/A", "input-gradient health", ""),
+                ("Loss ray slope ΔL", f"{ray_slope:+.4f}" if ray_slope is not None else "N/A", "directional monotonicity", ""),
+                ("PGD restart spread", f"{p_spread:.2f}%" if p_spread is not None else "N/A", "restart sensitivity", ""),
+                ("FGSM vs PGD delta", f"{fgsm_pgd_delta:+.2f}%" if fgsm_pgd_delta is not None else "N/A", "attack discrepancy", ""),
+            ]
+        )
 
         # ----------------- VISUAL DIAGNOSTICS CHARTS -----------------
-        st.subheader("Visual Diagnostics")
+        kit.section_head("06 / Visual diagnostics", "Signal plots", "loss landscape · attack strength")
         vcol1, vcol2 = st.columns(2)
 
         with vcol1:
@@ -2298,7 +2467,7 @@ elif page == "Dataset Tagging Robustness":
                 st.info("Attack trajectory data not available.")
 
         # ----------------- DETAILED SIGNAL BREAKDOWN ACCORDION -----------------
-        st.subheader("Detailed Signal Breakdown")
+        kit.section_head("07 / Signal breakdown", "Detailed diagnostics", "six independent checks")
         for sig_idx, (sig_key, sig_title) in enumerate([
             ("gradient_health", "Signal 1: Input Gradient Health & Numerical Sanity"),
             ("loss_landscape_ray", "Signal 2: 1D Loss Landscape Directional Monotonicity"),
@@ -2353,13 +2522,22 @@ elif page == "Dataset Tagging Robustness":
 
 # -------------------- OPTION 4: GRADIENT MASKING LAB --------------------
 elif page == "Gradient Masking Lab":
+    kit.inject_css()
     workspace_header(
         "Gradient Masking Lab", "Gradient Masking Lab (Controlled Simulation)",
         "Evaluate the controlled input-quantization pipeline with RAM++ multi-label tagging, "
         "comparing standard PGD against BPDA-assisted PGD.",
     )
 
-    st.subheader("Input Test Images")
+    _sim_has_results = st.session_state.get("ram_sim_out") is not None
+    kit.workflow_rail(
+        ("Ingest", "Configure", "Simulate", "Review"),
+        ("done", "done", "done", "active") if _sim_has_results else ("active", "idle", "idle", "idle"),
+        ("images ready", "configured", "complete", "review ready") if _sim_has_results
+        else ("select images", "sidebar options", "pending", "pending"),
+    )
+
+    kit.section_head("01 / Ingest", "Input test images", "up to 4 images · demo fallback")
     st.write("Upload up to 4 custom images to audit, or leave empty to automatically load the 4 project demo photos (`demo1.jpg` – `demo4.jpg`).")
     sim_uploaded_files = st.file_uploader(
         "Upload images for gradient-masking audit (up to 4)",
@@ -2379,6 +2557,10 @@ elif page == "Gradient Masking Lab":
         sim_levels = st.selectbox("Quantization levels", [4, 8, 16, 32], index=1)
         sim_eps_pixels = st.slider("Attack epsilon / 255", min_value=1, max_value=16, value=8)
         sim_steps = st.slider("PGD steps", min_value=2, max_value=10, value=3)
+        sim_record_replay = st.checkbox(
+            "Record attack replay", value=True, key="sim_record_replay",
+            help="Stores recorded attack images in memory; no additional model inference is needed.",
+        )
 
     if "Fast Diagnostic" in model_mode:
         st.warning(
@@ -2403,20 +2585,40 @@ elif page == "Gradient Masking Lab":
     checkpoint = get_ram_plus_paths()["checkpoint_path"]
     checkpoint_stat = checkpoint.stat() if checkpoint.is_file() and "Fast Diagnostic" not in model_mode else None
     sim_signature = (
-        model_mode, sim_levels, sim_eps_pixels, sim_steps, input_source, image_identity,
+        model_mode, sim_levels, sim_eps_pixels, sim_steps, sim_record_replay, input_source, image_identity,
         str(checkpoint) if checkpoint_stat else None,
         (checkpoint_stat.st_size, checkpoint_stat.st_mtime_ns) if checkpoint_stat else None,
     )
     if st.session_state.get("sim_run_signature") != sim_signature:
         for key in ("ram_sim_out", "sim_model_mode_used", "sim_tag_list", "sim_raw_images",
-                    "sim_pgd_images", "sim_bpda_images", "sim_run_signature", "sim_input_source"):
+                    "sim_pgd_images", "sim_bpda_images", "sim_attack_replay", "sim_replay_sample",
+                    "sim_replay_step", "sim_run_signature", "sim_input_source"):
             st.session_state.pop(key, None)
 
     simulation_button = (
         "Run Offline Mock Simulation" if "Fast Diagnostic" in model_mode
         else "Run RAM++ Simulation"
     )
-    if st.button(simulation_button, type="primary"):
+    simulation_clicked = st.button(simulation_button, type="primary")
+
+    kit.section_head(
+        "02 / Checks",
+        "Live experiment checks",
+        "bounds · domain · tensor invariants",
+    )
+    st.caption(
+        "Measured during this run. Bounds and output checks apply to the returned attack images; "
+        "a successful check is not a security certification."
+    )
+    proof_slot = st.empty()
+    if not simulation_clicked:
+        saved_cards = st.session_state.get("ram_sim_out", {}).get("proof_cards")
+        if saved_cards:
+            render_simulation_proof_cards(proof_slot, saved_cards)
+        else:
+            proof_slot.info("Run the simulation to see its checks as they complete.")
+
+    if simulation_clicked:
         st.session_state.pop("ram_sim_out", None)
         st.session_state.pop("sim_run_signature", None)
         if not image_identity:
@@ -2458,21 +2660,38 @@ elif page == "Gradient Masking Lab":
                 thresh = class_threshold.to(device) if isinstance(class_threshold, torch.Tensor) else class_threshold
                 test_labels = (sim_pipeline(batch_imgs).sigmoid() > thresh).float()
 
-            sim_out, tb = run_masking_simulation(
-                model=model,
-                images=batch_imgs,
-                labels=test_labels,
-                quantization_levels=sim_levels,
-                epsilon=sim_eps_pixels / 255.0,
-                alpha=min(1 / 255, sim_eps_pixels / 255.0),
-                pgd_steps=sim_steps,
-                sample_cap=sim_sample_count,
-                min_eligible=1,
-                multi_label=True,
-                threshold=class_threshold,
-                return_tensors=True,
-            )
-            
+            latest_cards = []
+
+            def show_progress(cards):
+                latest_cards[:] = cards
+                render_simulation_proof_cards(proof_slot, cards)
+
+            try:
+                sim_out, tb = run_masking_simulation(
+                    model=model,
+                    images=batch_imgs,
+                    labels=test_labels,
+                    quantization_levels=sim_levels,
+                    epsilon=sim_eps_pixels / 255.0,
+                    alpha=min(1 / 255, sim_eps_pixels / 255.0),
+                    pgd_steps=sim_steps,
+                    sample_cap=sim_sample_count,
+                    min_eligible=1,
+                    multi_label=True,
+                    threshold=class_threshold,
+                    return_tensors=True,
+                    progress_callback=show_progress,
+                    record_replay=sim_record_replay,
+                )
+            except Exception as exc:
+                for card in latest_cards:
+                    if card["status"] in ("PENDING", "RUNNING"):
+                        card.update(status="INCONCLUSIVE", details="Not completed because the simulation stopped.")
+                if latest_cards:
+                    render_simulation_proof_cards(proof_slot, latest_cards)
+                st.error(f"Simulation stopped before completion: {exc}")
+                st.stop()
+
             # Retrieve attack tensors computed directly during simulation (avoids duplicate PGD/BPDA loops!)
             pgd_adv_imgs = tb["pgd_images"]
             bpda_adv_imgs = tb["bpda_images"]
@@ -2484,6 +2703,7 @@ elif page == "Gradient Masking Lab":
             st.session_state["sim_raw_images"] = batch_imgs.detach().cpu()
             st.session_state["sim_pgd_images"] = pgd_adv_imgs
             st.session_state["sim_bpda_images"] = bpda_adv_imgs
+            st.session_state["sim_attack_replay"] = tb["replay"]
             st.session_state["sim_run_signature"] = sim_signature
             st.session_state["sim_input_source"] = input_source
 
@@ -2516,10 +2736,10 @@ elif page == "Gradient Masking Lab":
 
         p1, p2 = st.columns(2)
         with p1:
-            st.subheader("Simulation Validation")
+            kit.section_head("03 / Validation", "Simulation validation", "pipeline invariants")
             st.info(f"Status: **{val.get('status')}** — {val.get('summary')}")
         with p2:
-            st.subheader("Detector Verdict")
+            kit.section_head("04 / Detector", "Detector verdict", "masking heuristics")
             st.warning(f"Status: **{det.get('status')}** — {det.get('summary')}")
         st.caption(
             "The detector runs its own random-start PGD; the simulation attack rates below use "
@@ -2527,7 +2747,7 @@ elif page == "Gradient Masking Lab":
             "predictions as reference labels, not ground truth."
         )
 
-        st.subheader("Attack Success Rates (Standard vs BPDA)")
+        kit.section_head("05 / Attack rates", "Standard vs BPDA", "the controlled comparison")
         b1, b2, b3 = st.columns(3)
         for col, name, key in (
             (b1, "Standard FGSM ASR", "fgsm"),
@@ -2537,8 +2757,81 @@ elif page == "Gradient Masking Lab":
             value = atks.get(key, {}).get("asr")
             col.metric(name, f"{value}%" if value is not None else "Not available")
 
+        kit.section_head("06 / Replay", "Attack replay", "recorded steps · no model rerun")
+        replay = st.session_state.get("sim_attack_replay")
+        replay_audits = meas.get("sample_audits", [])
+        if not replay:
+            st.info("Replay is unavailable. Enable recording and run the simulation to capture attack steps.")
+        elif len(replay["pgd"]) != len(replay["bpda"]) or not replay["bpda_best_steps"]:
+            st.warning("The recorded attack steps are incomplete; replay is unavailable.")
+        else:
+            st.caption(
+                "Recorded during the original attacks, without rerunning the model. "
+                "Tag changes use the quantized clean predictions as reference, not ground truth. "
+                "Playback ends at the final step; use the slider to inspect any step."
+            )
+            sample = st.selectbox(
+                "Replay image", range(1, len(replay_audits) + 1), key="sim_replay_sample",
+                format_func=lambda value: f"Image {value}",
+            ) - 1
+            max_step = len(replay["pgd"]) - 1
+            st.caption(
+                f"BPDA returned the highest-loss candidate at step {replay['bpda_best_steps'][sample]} "
+                "for this image; the final replay step may differ from that selected result. "
+                "Gradient norms are from the batch-mean loss at the displayed step."
+            )
+            slider_slot = st.empty()
+            play_replay = st.button("Play attack replay", key="sim_replay_play")
+            replay_placeholder = st.empty()
+            legend_colors = ", ".join(to_hex(REPLAY_COLORMAP(i / 10)) for i in range(11))
+            st.markdown(
+                f'<div role="img" aria-label="Heatmap color scale from zero to the perturbation budget" '
+                f'style="height:12px; border-radius:4px; background:linear-gradient(to right,{legend_colors});"></div>',
+                unsafe_allow_html=True,
+            )
+            st.caption(
+                f"Heatmap scale: 0 to epsilon ({sim_eps_pixels}/255 = {sim_eps_pixels / 255.0:.6g}). "
+                "Color shows the largest absolute RGB-channel change at each pixel; values above epsilon are clipped."
+            )
+            st.markdown("**Recorded attack progress**")
+            st.caption(
+                "The dotted line marks the selected step; the red dashed line is the perturbation budget. "
+                "The final step has no gradient measurement."
+            )
+            gradient_chart, deviation_chart = replay_charts(
+                replay, st.session_state["sim_raw_images"][sample], sample,
+                sim_eps_pixels / 255.0, st.session_state.get("sim_replay_step", 0),
+            )
+            chart_slot = st.empty()
+
+            def show_replay_step(replay_step):
+                render_attack_replay(
+                    replay_placeholder, replay, replay_step, sample,
+                    st.session_state["sim_raw_images"], replay_audits[sample]["clean_preds_bin"],
+                    st.session_state["sim_tag_list"], sim_eps_pixels / 255.0,
+                )
+                for chart in (gradient_chart, deviation_chart):
+                    chart.layout.shapes[-1].update(x0=replay_step, x1=replay_step)
+                with chart_slot.container():
+                    gradient_col, deviation_col = st.columns(2)
+                    with gradient_col:
+                        render_plotly(gradient_chart)
+                    with deviation_col:
+                        render_plotly(deviation_chart)
+
+            if play_replay:
+                slider_slot.caption("Playing recorded steps...")
+                for replay_step in range(max_step + 1):
+                    show_replay_step(replay_step)
+                    if replay_step < max_step:
+                        time.sleep(0.7)
+                st.session_state["sim_replay_step"] = max_step
+            step = slider_slot.slider("Attack step", 0, max_step, 0, key="sim_replay_step")
+            if not play_replay:
+                show_replay_step(step)
+
         # ----------------- SIMULATION VISUAL CHARTS -----------------
-        st.subheader("Visual Simulation Analytics & Loss Landscape")
+        kit.section_head("07 / Visual analytics", "Attack rates & loss landscape", "PGD · BPDA · gradient ray")
         scol1, scol2 = st.columns(2)
 
         with scol1:
@@ -2643,7 +2936,7 @@ elif page == "Gradient Masking Lab":
                     st.info("Loss ray and gradient norm comparison are unavailable.")
 
         # ----------------- LAYER 4: AUTOMATED TRUST & INTEGRITY ATTESTATION -----------------
-        st.subheader("🛡️ Automated Mathematical Integrity & Sanity Attestation")
+        kit.section_head("08 / Attestation", "Mathematical integrity & sanity", "bounds · domain · tensor invariants")
         attestation = meas.get("trust_attestation", {})
         attest_status = attestation.get("status", "NOT_AVAILABLE")
         if attest_status == "ATTESTED":
@@ -2659,7 +2952,7 @@ elif page == "Gradient Masking Lab":
                 st.caption(chk['description'])
 
         # ----------------- LAYER 1: PER-SAMPLE VISUAL TAG AUDIT -----------------
-        st.subheader("🔍 Sample-by-Sample Tag & Adversarial Inspection")
+        kit.section_head("09 / Sample audit", "Tag & adversarial inspection", "per-sample tag diffs")
         st.write(
             "Inspect the measured tag changes under the standard and BPDA attacks for each sample."
         )
@@ -2772,7 +3065,7 @@ elif page == "Gradient Masking Lab":
         # Detector Signals Accordion in Simulation
         sim_signals = det.get("signals", {})
         if sim_signals:
-            st.subheader("Simulated Defense Diagnostic Signals")
+            kit.section_head("10 / Signals", "Simulated defense diagnostics", "gradient-masking checks")
             for sig_key, sig_title in [
                 ("gradient_health", "Signal 1: Input Gradient Health & Numerical Sanity"),
                 ("loss_landscape_ray", "Signal 2: 1D Loss Landscape Directional Monotonicity"),
@@ -2797,55 +3090,25 @@ elif page == "Gradient Masking Lab":
 
 
 elif page == "RAM++ Image Tagging":
-    workspace_header(
-        page, "RAM++ Image Tagging",
-        "Upload an image to generate image tags using the RAM++ model.",
-    )
-
-    uploaded = st.file_uploader(
-        "Upload an image",
-        type=["jpg", "jpeg", "png", "webp"],
-        key="rampp_upload",
-    )
-
-    if uploaded is not None:
-        image = Image.open(uploaded).convert("RGB")
-        st.image(image, caption="Uploaded image", use_container_width=True)
-
-        if st.button("Generate Tags", type="primary", key="rampp_generate"):
-            try:
-                from blue_team.enforcement import enforce_checkpoint_admission
-                from model.ram_loader import load_ram_model
-                from ram import inference
-
-                enforce_checkpoint_admission(
-                    get_ram_plus_paths()["checkpoint_path"],
-                    operation="streamlit_rampp_tagging",
-                )
-                with st.spinner("Loading RAM++ and generating tags..."):
-                    model, preprocess, device = load_ram_model()
-                    tensor = preprocess(image).unsqueeze(0).to(device)
-                    tags_en, tags_cn = inference.inference_ram(tensor, model)
-
-                st.success(f"Tagging complete (device: {device})")
-                st.subheader("Detected Tags")
-                st.write(tags_en)
-
-                with st.expander("Chinese tags"):
-                    st.write(tags_cn)
-
-            except Exception as e:
-                st.error(f"RAM++ could not process this image: {e}")
+    render_tagging_workspace(run_rampp_tagging)
 
 
 elif page == "Test CIFAR-10 Dataset":
+    kit.inject_css()
     workspace_header(
         page, "Test the CIFAR-10 Dataset",
         "Evaluate the pretrained model on a small CIFAR-10 sample, compare clean predictions "
         "with FGSM and PGD attacks, and run ModelShield's trust checks.",
     )
+    _cifar_has_results = st.session_state.get("cifar_eval_results") is not None
+    kit.workflow_rail(
+        ("Configure", "Attack", "Verify", "Review"),
+        ("done", "done", "done", "active") if _cifar_has_results else ("active", "idle", "idle", "idle"),
+        ("settings", "complete", "trust checks", "review ready") if _cifar_has_results
+        else ("tune parameters", "pending", "pending", "pending"),
+    )
     with st.container(border=True):
-        st.markdown("### CIFAR-10 Evaluation Settings")
+        kit.panel_head("01", "CIFAR-10 evaluation settings", "CARMON2019 · WRN-28-10")
         cfg1, cfg2, cfg3 = st.columns(3)
         with cfg1:
             dataset_size = st.selectbox("Number of test images", [8, 16, 32], index=2)
@@ -2935,12 +3198,15 @@ elif page == "Test CIFAR-10 Dataset":
             f"Model: Carmon2019Unlabeled · Input: CIFAR-10 test samples · Samples: {results['total_images']} · "
             f"Epsilon: {dataset_epsilon:.6f} · PGD iterations: {dataset_pgd_steps}"
         )
-        st.subheader("Model Performance")
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Clean accuracy", f"{results['clean_accuracy']:.2f}%")
-        c2.metric("FGSM accuracy", f"{results['fgsm_accuracy']:.2f}%")
-        c3.metric("PGD accuracy", f"{results['pgd_accuracy']:.2f}%")
-        c4.metric("Worst-case attack success", f"{results['worst_case_attack_success_rate']:.2f}%" if results.get("worst_case_attack_success_rate") is not None else "Unavailable")
+        kit.section_head("02 / Performance", "Model performance", f"n={results['total_images']} · ε {dataset_epsilon:.6f} · {dataset_pgd_steps} PGD steps")
+        kit.metrics_strip(
+            [
+                ("Clean accuracy", f"{results['clean_accuracy']:.2f}%", "undefended input", ""),
+                ("FGSM accuracy", f"{results['fgsm_accuracy']:.2f}%", "single-step attack", ""),
+                ("PGD accuracy", f"{results['pgd_accuracy']:.2f}%", "iterative attack", ""),
+                ("Worst-case ASR", f"{results['worst_case_attack_success_rate']:.2f}%" if results.get("worst_case_attack_success_rate") is not None else "Unavailable", "across tested attacks", "amber"),
+            ]
+        )
 
         accuracy_df = pd.DataFrame(
             {"Accuracy (%)": [results["clean_accuracy"], results["fgsm_accuracy"], results["pgd_accuracy"]]},
@@ -2948,13 +3214,17 @@ elif page == "Test CIFAR-10 Dataset":
         )
         render_bar_chart(accuracy_df, title="Accuracy by condition", height=260)
 
-        st.subheader("Worst-Case Attack Analysis")
-        a, b, c = st.columns(3)
-        a.metric("Initially correct images", int(results["initially_correct_count"]))
-        b.metric("Fooled by either attack", int(results["worst_case_fooled_count"]))
-        c.metric("Worst-case ASR", f"{results['worst_case_attack_success_rate']:.2f}%" if results.get("worst_case_attack_success_rate") is not None else "Unavailable")
+        kit.section_head("03 / Worst case", "Worst-case attack analysis", "clean-correct subset")
+        kit.metrics_strip(
+            [
+                ("Initially correct", str(int(results["initially_correct_count"])), "eligible images", ""),
+                ("Fooled by either", str(int(results["worst_case_fooled_count"])), "FGSM or PGD", "amber"),
+                ("Worst-case ASR", f"{results['worst_case_attack_success_rate']:.2f}%" if results.get("worst_case_attack_success_rate") is not None else "Unavailable", "conditional success", "red"),
+            ],
+            columns=3,
+        )
 
-        st.subheader("Trust Flag")
+        kit.section_head("04 / Trust", "Trust flag", "invariant checks")
         status = trust_flag["status"]
         summary = trust_flag.get("summary", "Trust checks completed.")
         if status == "PASS":
@@ -2979,7 +3249,7 @@ elif page == "Test CIFAR-10 Dataset":
             max_rows=100,
         )
 
-        st.subheader("⚖️ Model Security Regression Gate Snapshots")
+        kit.section_head("05 / Handoff", "Model security regression gate snapshots", "capture this run")
         st.caption("Capture this evaluation run for comparison in the Regression Gate workspace:")
         sb_col1, sb_col2 = st.columns(2)
         with sb_col1:
@@ -3001,7 +3271,7 @@ elif page == "Test CIFAR-10 Dataset":
                 else:
                     st.error("Failed to construct snapshot: missing required evaluation results.")
 
-        st.subheader("Compare a CIFAR-10 Image")
+        kit.section_head("06 / Image inspection", "Compare a CIFAR-10 image", "clean · FGSM · PGD")
         image_index = st.slider(
             "Select a test image", min_value=0, max_value=len(labels) - 1, value=0,
             key="dataset_image_index",
@@ -3043,7 +3313,7 @@ elif page == "Test CIFAR-10 Dataset":
 
         # -------------------- GRADIENT-MASKING DIAGNOSTICS --------------------
         st.divider()
-        st.subheader("🔬 Gradient-Masking Diagnostic Suite")
+        kit.section_head("07 / Diagnostics", "Gradient-masking diagnostic suite", "Athalye et al., ICML 2018")
         st.write(
             "Diagnose whether evaluation gradients are genuine or masked/obfuscated (Athalye et al., ICML 2018). "
             "Evaluates input-gradient health, 1D loss landscape ray monotonicity, PGD restart sensitivity, "
@@ -3125,7 +3395,7 @@ elif page == "Test CIFAR-10 Dataset":
             p_rest = signals.get("pgd_restart_sensitivity", {})
             fg_pgd = signals.get("fgsm_vs_pgd", {})
 
-            st.markdown("#### Diagnostic Measurements")
+            kit.section_head("08 / Measurements", "Diagnostic measurements", "gradient · ray · restarts · discrepancy")
             m1, m2, m3, m4 = st.columns(4)
             med_l2 = g_health.get("median_l2_norm")
             m1.metric("Median Input Grad L2", f"{med_l2:.4e}" if med_l2 is not None else "N/A")
@@ -3138,7 +3408,7 @@ elif page == "Test CIFAR-10 Dataset":
             m4.metric("FGSM vs PGD Delta", f"{fg_asr - pg_asr:+.2f}%" if fg_asr is not None and pg_asr is not None else "N/A")
 
             # Interactive charts
-            st.markdown("#### Visual Diagnostics")
+            kit.section_head("09 / Visual diagnostics", "Signal plots", "loss ray · attack strength")
             ch_col1, ch_col2 = st.columns(2)
 
             with ch_col1:
@@ -3166,7 +3436,7 @@ elif page == "Test CIFAR-10 Dataset":
                     st.info("Strength trajectory not available.")
 
             # Detailed Expanders for Each Signal
-            st.markdown("#### Detailed Signal Breakdown")
+            kit.section_head("10 / Signal breakdown", "Detailed signal breakdown", "six independent checks")
 
             with st.expander("Signal 1: Input Gradient Health & Numerical Sanity", expanded=False):
                 st.write(f"**Status:** `{g_health.get('status', 'N/A')}`")
@@ -3232,7 +3502,7 @@ elif page == "Test CIFAR-10 Dataset":
 
             # Actionable remediation guidance
             if gm.get("actionable_guidance"):
-                st.markdown("#### 💡 Actionable Remediation Guidance")
+                kit.section_head("11 / Remediation", "Actionable remediation guidance", "recommended follow-up")
                 st.info("\n".join(f"- {g}" for g in gm["actionable_guidance"]))
 
             # Limitations
@@ -3280,10 +3550,19 @@ elif page == "Runtime Monitoring":
     render_runtime_monitoring()
 
 elif page == "Defense Verification Lab":
+    kit.inject_css()
     workspace_header(
         "Defense Verification Lab", "Defense Verification Lab",
         "Compare the original model against an experimental "
         "input-quantization defense using CIFAR-10 images.",
+    )
+
+    _defense_has_results = st.session_state.get("defense_results") is not None
+    kit.workflow_rail(
+        ("Configure", "Evaluate", "Compare", "Review"),
+        ("done", "done", "done", "active") if _defense_has_results else ("active", "idle", "idle", "idle"),
+        ("settings", "complete", "metrics ready", "review ready") if _defense_has_results
+        else ("tune parameters", "pending", "pending", "pending"),
     )
 
     st.info(
@@ -3293,7 +3572,7 @@ elif page == "Defense Verification Lab":
     )
 
     with st.container(border=True):
-        st.markdown("### Evaluation Settings")
+        kit.panel_head("01", "Evaluation settings", "CIFAR-10 · QUANTIZATION")
         dcfg1, dcfg2, dcfg3, dcfg4 = st.columns(4)
         with dcfg1:
             defense_levels = st.selectbox(
@@ -3405,57 +3684,33 @@ elif page == "Defense Verification Lab":
             f"Epsilon: {defense_epsilon_pixels}/255 · PGD steps: {defense_pgd_steps} · "
             f"Quantization levels: {defense_levels}"
         )
-        st.subheader("Performance Comparison")
+        kit.section_head(
+            "02 / Comparison",
+            "Performance comparison",
+            f"n={defense_sample_count} · ε {defense_epsilon_pixels}/255 · {defense_levels} levels",
+        )
 
-        col1, col2, col3 = st.columns(3)
+        def _tone(delta: float) -> str:
+            if delta > 0:
+                return "green"
+            if delta < 0:
+                return "red"
+            return ""
 
-        with col1:
-
-            st.metric(
-                "Original Clean Accuracy",
-                f"{original['clean_accuracy']:.2f}%",
-            )
-
-            st.metric(
-                "Defended Clean Accuracy",
-                f"{defended['clean_accuracy']:.2f}%",
-                delta=(
-                    f"{defended['clean_accuracy'] - original['clean_accuracy']:.2f} "
-                    "percentage points"
-                ),
-            )
-
-        with col2:
-
-            st.metric(
-                "Original FGSM Accuracy",
-                f"{original['fgsm_accuracy']:.2f}%",
-            )
-
-            st.metric(
-                "Defended FGSM Accuracy",
-                f"{defended['fgsm_accuracy']:.2f}%",
-                delta=(
-                    f"{defended['fgsm_accuracy'] - original['fgsm_accuracy']:.2f} "
-                    "percentage points"
-                ),
-            )
-
-        with col3:
-
-            st.metric(
-                "Original PGD Accuracy",
-                f"{original['pgd_accuracy']:.2f}%",
-            )
-
-            st.metric(
-                "Defended PGD Accuracy",
-                f"{defended['pgd_accuracy']:.2f}%",
-                delta=(
-                    f"{defended['pgd_accuracy'] - original['pgd_accuracy']:.2f} "
-                    "percentage points"
-                ),
-            )
+        clean_delta = defended["clean_accuracy"] - original["clean_accuracy"]
+        fgsm_delta = defended["fgsm_accuracy"] - original["fgsm_accuracy"]
+        pgd_delta = defended["pgd_accuracy"] - original["pgd_accuracy"]
+        kit.metrics_strip(
+            [
+                ("Clean · original", f"{original['clean_accuracy']:.2f}%", "reference model", ""),
+                ("Clean · defended", f"{defended['clean_accuracy']:.2f}%", f"{clean_delta:+.2f} pp", _tone(clean_delta)),
+                ("FGSM · original", f"{original['fgsm_accuracy']:.2f}%", "reference model", ""),
+                ("FGSM · defended", f"{defended['fgsm_accuracy']:.2f}%", f"{fgsm_delta:+.2f} pp", _tone(fgsm_delta)),
+                ("PGD · original", f"{original['pgd_accuracy']:.2f}%", "reference model", ""),
+                ("PGD · defended", f"{defended['pgd_accuracy']:.2f}%", f"{pgd_delta:+.2f} pp", _tone(pgd_delta)),
+            ],
+            columns=3,
+        )
 
         # Comparison chart
         comparison_data = pd.DataFrame(
@@ -3478,12 +3733,12 @@ elif page == "Defense Verification Lab":
             ],
         )
 
-        st.subheader("Accuracy Comparison")
+        kit.section_head("03 / Accuracy", "Accuracy comparison", "original vs quantized defense")
 
         render_bar_chart(comparison_data, title="Accuracy comparison", height=280)
 
         # Attack success rates
-        st.subheader("Attack Success Rate")
+        kit.section_head("04 / Evasion", "Attack success rate", "lower is better")
 
         attack_data = pd.DataFrame(
             {
@@ -3502,8 +3757,6 @@ elif page == "Defense Verification Lab":
         render_bar_chart(attack_data, title="Attack success rate", height=280)
 
         # Explain the result
-        st.subheader("Defense Summary")
-
         clean_change = (
             defended["clean_accuracy"]
             - original["clean_accuracy"]
@@ -3514,14 +3767,18 @@ elif page == "Defense Verification Lab":
             - original["pgd_accuracy"]
         )
 
-        st.write(
-            f"Clean accuracy change: {clean_change:+.2f} "
-            "percentage points."
+        kit.section_head(
+            "05 / Verdict",
+            "Defense summary",
+            f"Δ clean {clean_change:+.2f} pp · Δ PGD {pgd_change:+.2f} pp",
         )
 
-        st.write(
-            f"PGD accuracy change: {pgd_change:+.2f} "
-            "percentage points."
+        kit.metrics_strip(
+            [
+                ("Clean accuracy change", f"{clean_change:+.2f} pp", "negative is a trade-off", _tone(clean_change)),
+                ("PGD accuracy change", f"{pgd_change:+.2f} pp", "positive is improvement", _tone(pgd_change)),
+            ],
+            columns=2,
         )
 
         if pgd_change > 0 and clean_change >= -2:

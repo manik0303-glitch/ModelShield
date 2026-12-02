@@ -8,7 +8,8 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from monitoring.monitor import DRIFT_DISCLAIMER, RuntimeMonitor, get_monitor
+from monitoring.monitor import DRIFT_DISCLAIMER, MonitorConfig, RuntimeMonitor, get_monitor
+from ui import workspace_kit as kit
 from ui.theme import render_plotly, render_table, style_figure, workspace_header
 
 _SEV_ICON = {"info": "ℹ️", "medium": "🟡", "high": "🟠", "critical": "🔴"}
@@ -43,13 +44,42 @@ def _load_demo_traffic(monitor: RuntimeMonitor, drift: bool) -> None:
 
 
 def render_runtime_monitoring() -> None:
-    monitor = get_monitor()
+    live_monitor = get_monitor()
+    traffic_view = st.radio(
+        "Monitoring traffic", ["Live requests", "Demo traffic"],
+        horizontal=True, key="mon_traffic_view",
+    )
+    if traffic_view == "Demo traffic":
+        if "mon_demo_monitor" not in st.session_state:
+            st.session_state["mon_demo_monitor"] = RuntimeMonitor(MonitorConfig(
+                baseline_size=live_monitor.config.baseline_size,
+                window_size=live_monitor.config.window_size,
+                min_window_for_drift=live_monitor.config.min_window_for_drift,
+                persist=False, allow_demo_events=True, forward_severities=set(),
+            ))
+        monitor = st.session_state["mon_demo_monitor"]
+        st.warning("Demo view: traffic is synthetic and is not forwarded to incident response.")
+    else:
+        monitor = live_monitor
+        st.caption(
+            "Live metrics exclude recorded demo traffic. Historical alerts without verified "
+            "traffic provenance are excluded from this view; stored records are unchanged."
+        )
     cfg = monitor.config
 
+    kit.inject_css()
     workspace_header(
         "Runtime Monitoring", "AI Model Runtime Monitoring",
         "Observe the deployed RAM++ model for unusual operational or behavioural change: "
         "tag distributions, latency, errors, volume, availability and input shift.",
+    )
+    _snap_prev = monitor.snapshot()
+    _has_traffic = _snap_prev["operational"]["total_requests"] > 0
+    kit.workflow_rail(
+        ("Collect", "Baseline", "Evaluate", "Review"),
+        ("done", "done", "done", "active") if _has_traffic else ("active", "idle", "idle", "idle"),
+        ("requests recorded", "learned", "thresholds checked", "review ready") if _has_traffic
+        else ("awaiting traffic", "pending", "pending", "pending"),
     )
     st.info(
         "Only **Test Your Own Image** inferences are recorded automatically. "
@@ -57,47 +87,48 @@ def render_runtime_monitoring() -> None:
     )
 
     # ------------------------------------------------------------ controls
-    c1, c2, c3, c4 = st.columns(4)
-    if c1.button("Re-check thresholds", key="mon_evaluate"):
-        monitor.evaluate()
-    if c2.button("Reset baseline", key="mon_reset_baseline",
-                 help="Discards recorded requests and learns a new baseline from upcoming traffic."):
-        monitor.reset_baseline()
-    with c3:
-        demo_mode = st.selectbox("Demo traffic", ["Stable", "With drift"], label_visibility="collapsed",
-                                 key="mon_demo_mode")
-    if c4.button("Load demo traffic", key="mon_load_demo"):
-        monitor.clear()
-        _load_demo_traffic(monitor, drift=demo_mode == "With drift")
-        st.session_state["mon_demo_loaded"] = True
-
-    if st.session_state.get("mon_demo_loaded") or any(e.source == "demo" for e in monitor.events()):
-        st.warning("Dashboard contains **synthetic demo traffic**, not real model requests. "
-                   "Use *Clear all data* before real monitoring.")
-    if st.button("Clear all data", key="mon_clear"):
-        monitor.clear()
-        st.session_state.pop("mon_demo_loaded", None)
-        st.rerun()
+    with st.container(border=True):
+        kit.panel_head("01", "Monitoring controls", "live traffic · demo mode")
+        c1, c2 = st.columns(2)
+        if c1.button("Re-check thresholds", key="mon_evaluate"):
+            monitor.evaluate()
+        if c2.button("Reset baseline", key="mon_reset_baseline",
+                     help="Discards recorded requests and learns a new baseline from upcoming traffic."):
+            monitor.reset_baseline()
+        if traffic_view == "Demo traffic":
+            demo_mode = st.selectbox("Demo traffic", ["Stable", "With drift"], key="mon_demo_mode")
+            if st.button("Load demo traffic", key="mon_load_demo"):
+                monitor.clear()
+                _load_demo_traffic(monitor, drift=demo_mode == "With drift")
+        if st.button("Clear all data", key="mon_clear"):
+            monitor.clear()
+            st.rerun()
 
     snap = monitor.snapshot()
     op, dr = snap["operational"], snap["drift"]
     done, need = snap["baseline_progress"]
 
     if op["total_requests"] == 0:
-        st.info("No requests recorded yet. Run **Test Your Own Image** or load demo traffic.")
+        kit.empty_state(
+            "▸",
+            "No requests recorded yet.",
+            "Run Test Your Own Image to record live requests." if traffic_view == "Live requests"
+            else "Load demo traffic to explore the demo view.",
+        )
         return
 
     # ------------------------------------------------------------ operational
-    st.subheader("Operational health")
-    m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("Requests recorded", op["total_requests"])
-    m2.metric("Latency p50", _fmt(op["latency_p50_ms"], ".0f", " ms"))
-    m3.metric("Latency p95", _fmt(op["latency_p95_ms"], ".0f", " ms"),
-              help=f"Alert above {cfg.latency_p95_ms:.0f} ms")
-    m4.metric("Error rate", _fmt(None if op["error_rate"] is None else op["error_rate"] * 100, ".1f", "%"),
-              help=f"Alert above {cfg.error_rate:.0%}")
-    gap = op["seconds_since_last_request"]
-    m5.metric("Since last request", _fmt(gap, ".0f", " s"), help=f"Alert above {cfg.availability_gap_s:.0f} s")
+    kit.section_head("02 / Operations", "Operational health", f"{op['total_requests']} requests recorded")
+    kit.metrics_strip(
+        [
+            ("Requests recorded", str(op["total_requests"]), "successful + failed", ""),
+            ("Latency p50", _fmt(op["latency_p50_ms"], ".0f", " ms"), "median request", ""),
+            ("Latency p95", _fmt(op["latency_p95_ms"], ".0f", " ms"), f"alert above {cfg.latency_p95_ms:.0f} ms", "amber"),
+            ("Error rate", _fmt(None if op["error_rate"] is None else op["error_rate"] * 100, ".1f", "%"), f"alert above {cfg.error_rate:.0%}", "red"),
+            ("Since last request", _fmt(op["seconds_since_last_request"], ".0f", " s"), f"alert above {cfg.availability_gap_s:.0f} s", ""),
+        ],
+        columns=5,
+    )
 
     events = monitor.events()
     ok_events = [e for e in events if e.ok]
@@ -110,18 +141,21 @@ def render_runtime_monitoring() -> None:
         render_plotly(style_figure(fig, height=280))
 
     # ------------------------------------------------------------ drift
-    st.subheader("Behavioural and input drift")
+    kit.section_head("03 / Drift", "Behavioural and input drift", "baseline-relative")
     if not dr["baseline_ready"]:
         st.progress(min(done / need, 1.0), text=f"Learning baseline: {done}/{need} successful requests")
     elif dr["tag_jsd"] is None:
         st.info(f"Baseline ready. Need {cfg.min_window_for_drift} requests after it to compare "
                 f"({dr['recent_count']} so far).")
     else:
-        d1, d2, d3, d4 = st.columns(4)
-        d1.metric("Tag distribution JSD", _fmt(dr["tag_jsd"]), help=f"Alert above {cfg.tag_jsd}")
-        d2.metric("Tags/image shift (z)", _fmt(dr["tag_count_z"], "+.1f"), help=f"Alert beyond ±{cfg.tag_count_z}")
-        d3.metric("Input brightness shift (z)", _fmt(dr["input_mean_z"], "+.1f"))
-        d4.metric("Input contrast shift (z)", _fmt(dr["input_std_z"], "+.1f"))
+        kit.metrics_strip(
+            [
+                ("Tag distribution JSD", _fmt(dr["tag_jsd"]), f"alert above {cfg.tag_jsd}", "amber"),
+                ("Tags/image shift (z)", _fmt(dr["tag_count_z"], "+.1f"), f"alert beyond ±{cfg.tag_count_z}", ""),
+                ("Input brightness shift (z)", _fmt(dr["input_mean_z"], "+.1f"), "preprocessed tensor", ""),
+                ("Input contrast shift (z)", _fmt(dr["input_std_z"], "+.1f"), "preprocessed tensor", ""),
+            ]
+        )
         shift = dr["top_tag_shift"]
         if shift:
             fig = go.Figure()
@@ -134,7 +168,7 @@ def render_runtime_monitoring() -> None:
                    "relative to this model's own early traffic, not against an external reference dataset.")
 
     # ------------------------------------------------------------ alerts
-    st.subheader("Alerts")
+    kit.section_head("04 / Alerts", "Alert log", "severity-filtered")
     min_sev = st.selectbox("Minimum severity", ["info", "medium", "high", "critical"], key="mon_min_sev")
     alerts = monitor.alerts(min_sev)
     if not alerts:
@@ -147,16 +181,18 @@ def render_runtime_monitoring() -> None:
             "Sent to IR triage": "yes" if a.get("forwarded") else "no",
         } for a in alerts[:100]]
         render_table(pd.DataFrame(rows), title="Alert log", max_rows=100)
-    st.caption(
-        f"Severities {sorted(cfg.forward_severities)} are queued for Incident Response triage at "
-        f"`{monitor.incident_queue_path}`."
-    )
+    if traffic_view == "Live requests":
+        st.caption(
+            f"Severities {sorted(cfg.forward_severities)} are queued for Incident Response triage at "
+            f"`{monitor.incident_queue_path}`."
+        )
 
     # ------------------------------------------------------------ downloads
     with st.expander("Export"):
         st.download_button("Download alerts (JSON)", data=pd.DataFrame(monitor.alerts()).to_json(orient="records"),
                            file_name="modelshield_runtime_alerts.json", mime="application/json")
-        if monitor.incident_queue_path.is_file():
+        if traffic_view == "Live requests" and monitor.incident_queue_path.is_file():
+            st.caption("The historical incident queue may include alerts of unknown or demo origin.")
             st.download_button("Download incident triage queue (JSONL)",
                                data=monitor.incident_queue_path.read_bytes(),
                                file_name="modelshield_incident_queue.jsonl", mime="application/jsonl")
