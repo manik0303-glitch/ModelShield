@@ -1,4 +1,4 @@
-"""ModelShield Blue Team — AI Model Security Passport & Admission Gateway."""
+"""ModelShield Blue Team security modules: passport, gateway, and firewall."""
 
 from blue_team.artifact_safety import compute_file_sha256, inspect_checkpoint_safety
 from blue_team.auth import AuthorityManager, AuthorizationError, Role

@@ -93,6 +93,19 @@ An interactive technical assistant grounded in real run measurements:
 
 ---
 
+### 5. AI Model Runtime Monitoring (`monitoring/`)
+Observes the deployed RAM++ model for unusual operational or behavioural change (workspace: **`Runtime Monitoring`**).
+- **Telemetry:** `monitoring/instrument.py::monitored_predict` wraps `predict_multilabel` and records latency, errors, predicted tags, mean confidence and input statistics. It never alters predictions and telemetry failures never break inference. Currently wired into **Test Your Own Image**.
+- **Operational signals:** latency p50/p95, error rate, request volume (spike/drop vs. baseline rate), availability gap.
+- **Drift signals:** tag-distribution Jensen-Shannon divergence, shift in tags per image, and input brightness/contrast shift, each compared against a baseline learned from the first `baseline_size` successful requests.
+- **Alerts:** configurable thresholds (`MonitorConfig`), per-signal cooldown, JSONL audit log at `results/monitoring/alerts.jsonl`.
+- **Incident Response hand-off:** alerts at severities in `forward_severities` (default `high`, `critical`) are appended to `results/monitoring/incident_queue.jsonl` with `status: needs_triage`. Drift alerts are explicitly labelled as signals to triage, **not proof of an attack**.
+- **Demo mode:** the dashboard can load clearly-labelled synthetic traffic (stable or drifting) to demonstrate the alerts without a model.
+- **Limits:** input shift is measured against the model's own early traffic, not an external reference dataset; state is stored per process and on local disk.
+- **Tests:** `python -m pytest tests/test_runtime_monitoring.py`
+
+---
+
 ## 🔬 Scientific Limitations & Threat Model
 
 1. **Threat Model:** $L_\infty$ norm-bounded adversarial perturbations with configurable budget $\epsilon$ (default $\epsilon = 8/255 \approx 0.0314$).

@@ -14,6 +14,8 @@ import torch
 import torch.nn.functional as F
 from typing import Optional
 
+from attacks.loss_utils import InputGradientUnavailableError
+
 
 class _StraightThroughQuantize(torch.autograd.Function):
     """
@@ -58,6 +60,7 @@ def bpda_pgd_attack(
     random_start: bool = True,
     random_seed: Optional[int] = None,
     multi_label: bool = False,
+    step_callback=None,
 ) -> torch.Tensor:
     """
     PGD with BPDA straight-through approximation through hard quantization.
@@ -65,6 +68,9 @@ def bpda_pgd_attack(
     Supports both single-label and multi-label loss computation.
 
     Returns adversarial images in [0, 1] that do NOT mutate `images`.
+    The optional step callback receives (step, images, outputs, gradients,
+    best_steps) before each update. Its final call contains the last image,
+    its outputs, no gradient, and the selected best step for each sample.
     """
     was_training = model.training
     model.eval()
@@ -86,9 +92,10 @@ def bpda_pgd_attack(
 
     best_adv = adv.clone()
     best_loss = torch.full((images.shape[0],), -float("inf"), device=images.device)
+    best_steps = torch.zeros(images.shape[0], dtype=torch.long, device=images.device) if step_callback else None
 
     try:
-        for _ in range(steps):
+        for step in range(steps):
             adv = adv.detach().requires_grad_(True)
 
             # Forward: apply BPDA quantization (real quant + ST backward)
@@ -110,9 +117,10 @@ def bpda_pgd_attack(
             grads = torch.autograd.grad(loss, adv, allow_unused=True)[0]
 
             if grads is None:
-                # BPDA failed to produce gradients; return best found so far
-                break
+                raise InputGradientUnavailableError("Cannot generate BPDA attack: input gradient is unavailable.")
 
+            if step_callback is not None:
+                step_callback(step, adv, outputs, grads, None)
             adv = adv.detach() + alpha * grads.sign()
             perturbation = (adv - original_images).clamp(-epsilon, epsilon)
             adv = (original_images + perturbation).clamp(0.0, 1.0)
@@ -130,6 +138,11 @@ def bpda_pgd_attack(
                 improved = step_loss > best_loss
                 best_adv[improved] = adv[improved]
                 best_loss[improved] = step_loss[improved]
+                if best_steps is not None:
+                    best_steps[improved] = step + 1
+
+        if step_callback is not None:
+            step_callback(steps, adv, step_outputs if steps > 0 else None, None, best_steps)
 
     finally:
         if was_training:

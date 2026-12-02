@@ -18,6 +18,7 @@ from attacks.bpda_pgd import (
     bpda_pgd_attack,
     _StraightThroughQuantize,
 )
+from attacks.loss_utils import InputGradientUnavailableError
 from evaluation.masking_simulation import (
     _HardQuantizedPipeline,
     _measure_ordinary_gradient_stats,
@@ -210,6 +211,97 @@ class TestAttackConstraints:
         assert torch.allclose(adv1, adv2), "BPDA attack not deterministic for same seed"
 
 
+class TestAttackReplay:
+    def test_recorded_steps_match_attack_results_without_extra_model_calls(self, monkeypatch):
+        import evaluation.masking_simulation as simulation
+
+        monkeypatch.setattr(
+            simulation, "analyze_gradient_masking",
+            lambda **kwargs: {"status": "INCONCLUSIVE", "signals": {}, "limitations": []},
+        )
+        images, labels, model = _batch(n=4)
+        calls = []
+        model.register_forward_hook(lambda *args: calls.append(1))
+        kwargs = dict(
+            quantization_levels=16, epsilon=8 / 255, pgd_steps=3,
+            min_eligible=1, return_tensors=True,
+        )
+        original, original_tensors = run_masking_simulation(model, images, labels, **kwargs)
+        original_calls = len(calls)
+        calls.clear()
+        result, tensors = run_masking_simulation(model, images, labels, record_replay=True, **kwargs)
+        assert len(calls) == original_calls
+        assert original["measurements"]["attacks"] == result["measurements"]["attacks"]
+        assert torch.equal(original_tensors["pgd_images"], tensors["pgd_images"])
+        assert torch.equal(original_tensors["bpda_images"], tensors["bpda_images"])
+        assert original_tensors["replay"] is None
+
+        replay = tensors["replay"]
+        pipeline = _HardQuantizedPipeline(model, levels=16)
+        for attack in ("pgd", "bpda"):
+            frames = replay[attack]
+            assert [frame["step"] for frame in frames] == [0, 1, 2, 3]
+            assert torch.equal(frames[0]["images"], images)
+            assert frames[-1]["gradient_norms"] is None
+            for frame in frames:
+                assert (frame["images"] - images).abs().max() <= 8 / 255 + 1e-6
+                assert torch.equal(frame["predictions"], pipeline(frame["images"]).argmax(dim=1))
+            for frame in frames[:-1]:
+                step_images = frame["images"].clone().requires_grad_(True)
+                step_outputs = (
+                    pipeline(step_images) if attack == "pgd"
+                    else model(straight_through_quantize(step_images, 16))
+                )
+                gradient = torch.autograd.grad(F.cross_entropy(step_outputs, labels), step_images)[0]
+                norms = gradient.flatten(1).norm(p=2, dim=1)
+                assert torch.allclose(torch.tensor(frame["gradient_norms"]), norms)
+        assert torch.equal(replay["pgd"][-1]["images"], tensors["pgd_images"])
+        for index, best_step in enumerate(replay["bpda_best_steps"]):
+            assert torch.equal(replay["bpda"][best_step]["images"][index], tensors["bpda_images"][index])
+
+    def test_multilabel_frames_use_configured_thresholds(self, monkeypatch):
+        import evaluation.masking_simulation as simulation
+
+        class TagModel(nn.Module):
+            def forward(self, x):
+                mean = x.flatten(1).mean(dim=1)
+                return torch.stack((mean * 4, mean * 2 - 1), dim=1)
+
+        monkeypatch.setattr(
+            simulation, "analyze_gradient_masking",
+            lambda **kwargs: {"status": "INCONCLUSIVE", "signals": {}, "limitations": []},
+        )
+        images = torch.full((2, 1, 2, 2), 0.6)
+        labels = torch.tensor([[1.0, 0.0], [1.0, 0.0]])
+        threshold = torch.tensor([0.6, 0.8])
+        _, tensors = run_masking_simulation(
+            TagModel(), images, labels, pgd_steps=2, min_eligible=1,
+            multi_label=True, threshold=threshold, record_replay=True, return_tensors=True,
+        )
+        pipe = _HardQuantizedPipeline(TagModel(), levels=16)
+        for attack in ("pgd", "bpda"):
+            for frame in tensors["replay"][attack]:
+                expected = pipe(frame["images"]).sigmoid() > threshold
+                assert torch.equal(frame["predictions"], expected)
+
+    def test_recording_requires_tensor_return(self):
+        images, labels, model = _batch(n=2)
+        with pytest.raises(ValueError, match="return_tensors"):
+            run_masking_simulation(model, images, labels, record_replay=True)
+
+    def test_disconnected_bpda_gradient_raises_instead_of_returning_a_result(self):
+        class DisconnectedModel(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.logits = nn.Parameter(torch.tensor([0.0, 1.0]))
+
+            def forward(self, x):
+                return self.logits.expand(x.shape[0], -1)
+
+        with pytest.raises(InputGradientUnavailableError):
+            bpda_pgd_attack(DisconnectedModel(), torch.zeros(1, 1, 2, 2), torch.tensor([0]), steps=1)
+
+
 # ---------------------------------------------------------------------------
 # 5. Metric consistency
 # ---------------------------------------------------------------------------
@@ -342,6 +434,109 @@ class TestSimulationValidator:
         val_status = result["simulation_validation"]["status"]
         # Must not be VALIDATED since margin can't be met
         assert val_status in ("CONDITION_NOT_DEMONSTRATED", "INCONCLUSIVE")
+
+
+class TestLiveProofCards:
+    def test_progress_matches_actual_results_without_changing_attacks(self, monkeypatch):
+        import evaluation.masking_simulation as simulation
+
+        monkeypatch.setattr(
+            simulation, "analyze_gradient_masking",
+            lambda **kwargs: {"status": "INCONCLUSIVE", "signals": {}, "limitations": []},
+        )
+        images, labels, model = _batch(n=4)
+        kwargs = dict(quantization_levels=16, pgd_steps=2, min_eligible=1, return_tensors=True)
+        baseline, baseline_tensors = run_masking_simulation(model, images, labels, **kwargs)
+        updates = []
+        result, tensors = run_masking_simulation(
+            model, images, labels, progress_callback=updates.append, **kwargs
+        )
+
+        assert all(card["status"] == "PENDING" for card in updates[0])
+        assert any(card["status"] == "RUNNING" for update in updates for card in update)
+        assert updates[-1] == result["proof_cards"]
+        cards = {card["id"]: card for card in result["proof_cards"]}
+        assert cards["pgd_bounds"]["status"] == "PASS"
+        assert cards["bpda_bounds"]["status"] == "PASS"
+        assert result["measurements"]["attack_bounds"]["pgd"]["passed"]
+        assert result["measurements"]["attack_bounds"]["bpda_pgd"]["passed"]
+        assert result["measurements"]["attacks"] == baseline["measurements"]["attacks"]
+        assert torch.equal(tensors["pgd_images"], baseline_tensors["pgd_images"])
+        assert torch.equal(tensors["bpda_images"], baseline_tensors["bpda_images"])
+
+    def test_failed_bounds_make_comparison_inconclusive(self, monkeypatch):
+        import evaluation.masking_simulation as simulation
+
+        monkeypatch.setattr(
+            simulation, "analyze_gradient_masking",
+            lambda **kwargs: {"status": "INCONCLUSIVE", "signals": {}, "limitations": []},
+        )
+        monkeypatch.setattr(
+            simulation, "bpda_pgd_attack",
+            lambda model, images, labels, **kwargs: images + 2 * kwargs["epsilon"],
+        )
+        images, labels, model = _batch(n=4)
+        result = run_masking_simulation(
+            model, images, labels, pgd_steps=1, min_eligible=1, bpda_advantage_margin=0,
+        )
+        cards = {card["id"]: card for card in result["proof_cards"]}
+        assert cards["bpda_bounds"]["status"] == "FAIL"
+        assert cards["attack_comparison"]["status"] == "INCONCLUSIVE"
+        assert result["simulation_validation"]["status"] == "ERROR"
+        assert not result["measurements"]["attack_bounds"]["bpda_pgd"]["passed"]
+
+    def test_early_failure_finishes_unrun_cards_as_inconclusive(self, monkeypatch):
+        import evaluation.masking_simulation as simulation
+
+        monkeypatch.setattr(
+            simulation, "_smoke_check_pipeline",
+            lambda *args, **kwargs: {"passed": False, "errors": ["synthetic failure"]},
+        )
+        images, labels, model = _batch(n=2)
+        updates = []
+        result = run_masking_simulation(model, images, labels, progress_callback=updates.append)
+        cards = {card["id"]: card for card in result["proof_cards"]}
+        assert cards["quantization"]["status"] == "FAIL"
+        assert "synthetic failure" in cards["quantization"]["details"]
+        assert all(card["status"] == "INCONCLUSIVE"
+                   for card in result["proof_cards"] if card["id"] != "quantization")
+        assert updates[-1] == result["proof_cards"]
+
+    def test_no_attack_advantage_is_not_shown_as_pass(self, monkeypatch):
+        import evaluation.masking_simulation as simulation
+
+        monkeypatch.setattr(
+            simulation, "analyze_gradient_masking",
+            lambda **kwargs: {"status": "INCONCLUSIVE", "signals": {}, "limitations": []},
+        )
+        images, labels, model = _batch(n=4)
+        result = run_masking_simulation(
+            model, images, labels, pgd_steps=1, min_eligible=1, bpda_advantage_margin=101,
+        )
+        card = next(card for card in result["proof_cards"] if card["id"] == "attack_comparison")
+        assert card["status"] == "INCONCLUSIVE"
+        assert "Advantage not demonstrated" in card["details"]
+
+    def test_zero_eligible_samples_do_not_produce_an_attack_rate(self, monkeypatch):
+        import evaluation.masking_simulation as simulation
+
+        class TagModel(nn.Module):
+            def forward(self, x):
+                return x.flatten(1).mean(dim=1, keepdim=True) - 5
+
+        monkeypatch.setattr(
+            simulation, "analyze_gradient_masking",
+            lambda **kwargs: {"status": "INCONCLUSIVE", "signals": {}, "limitations": []},
+        )
+        images = torch.full((1, 1, 2, 2), 0.5)
+        result = run_masking_simulation(
+            TagModel(), images, torch.zeros(1, 1), pgd_steps=1, min_eligible=0,
+            multi_label=True, threshold=0.5,
+        )
+        card = next(card for card in result["proof_cards"] if card["id"] == "attack_comparison")
+        assert card["status"] == "INCONCLUSIVE"
+        assert "undefined" in card["details"]
+        assert result["measurements"]["attacks"]["pgd"]["asr"] is None
 
 
 # ---------------------------------------------------------------------------

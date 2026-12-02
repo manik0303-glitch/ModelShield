@@ -74,16 +74,13 @@ ModelShield Dashboard
 
 ### Location 2: Gradient Masking Lab
 * **Where to find it:** Sidebar $\to$ **`Gradient Masking Lab`** (Workspace Option 4).
-* **Purpose:** Acts as a **testbed and scientific proof**. It wraps the model in a temporary non-differentiable quantization transform:
+* **Purpose:** Runs a controlled experiment. It wraps the model in a temporary non-differentiable quantization transform:
   $$x_{\text{quantized}} = \frac{\text{round}(x \cdot (L-1))}{L-1}$$
   and pits standard attacks against **BPDA-assisted PGD** (*Backward Pass Differentiable Approximation*).
-* **Expected Output on Quantized Pipeline:**
-  - **Panel 1 (Simulation Validation):** `VALIDATED` (Confirms hard quantization was active, ordinary gradient was zeroed out, and BPDA bypassed it).
-  - **Panel 2 (Detector Verdict):** `WARNING` (Independently catches the zeroed gradients without knowing it was in simulation mode!).
-  - **Panel 4 (Attack Comparison):**
-    - Standard FGSM ASR: $\approx 0\%$
-    - Standard PGD ASR: $\approx 6.25\%$
-    - BPDA-Assisted PGD ASR: $\approx 43.75\%$ (Exposes true vulnerability with $+37.50\%$ advantage!).
+* **Live experiment checks:** Cards update while the run executes. They show pipeline smoke checks, ordinary and BPDA gradient measurements, separate budget, pixel-range and output-validity checks for each returned PGD attack batch, and the measured attack comparison. Pending or interrupted checks are not reported as passed.
+* **Attack replay:** Enable recording before running the lab to play or select actual PGD and BPDA steps without rerunning inference. The heatmap uses each pixel's largest absolute RGB-channel change on a shared zero-to-$\epsilon$ color scale (values above the budget are clipped); exactly zero changes are shown as such. Two charts plot recorded gradient norms and $L_\infty$ deviations by step. Gradient norms are from the batch-mean attack loss; no gradient is measured at the final step. BPDA returns its highest-loss recorded candidate for each image, which can differ from its final step. Recording stores frames in memory.
+* **Interpreting results:** The comparison card shows success counts and the configured BPDA advantage threshold. It is inconclusive if the advantage is not demonstrated or an attack output fails its integrity checks. Simulation validation and the independent detector verdict are separate, and neither guarantees a particular outcome.
+* **Scope:** The lab uses at most four images. RAM++ tag changes are measured against the quantized model's clean predictions, not ground-truth labels; they are not classification accuracy. Results demonstrate only the tested inputs, configuration and masking mechanism.
 
 ---
 

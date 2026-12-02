@@ -46,6 +46,8 @@ from evaluation.gradient_masking import analyze_gradient_masking
 from evaluation.masking_simulation import run_masking_simulation, _HardQuantizedPipeline
 from evaluation.prediction_utils import predict_multilabel, is_correct_multilabel, is_fooled_multilabel
 from evaluation.defense_evaluation import evaluate_defense
+from monitoring.dashboard import render_runtime_monitoring
+from monitoring.instrument import monitored_predict
 from datetime import datetime, timezone
 from evaluation.regression_gate import (
     GateVerdict,
@@ -97,6 +99,7 @@ from evaluation.ram_gate_visuals import (
     render_comparative_analytics,
     render_tag_impact_and_forensics,
 )
+from blue_team.semantic_firewall.ui import render_semantic_firewall_workspace
 
 
 
@@ -1742,6 +1745,8 @@ WORKSPACES = [
     "Test CIFAR-10 Dataset",
     "Model Security Regression Gate",
     "Defense Verification Lab",
+    "🛡️ Semantic Security Firewall",
+    "Runtime Monitoring",
 ]
 sidebar_header(len(WORKSPACES))
 page = st.sidebar.radio("Missions", WORKSPACES, label_visibility="collapsed")
@@ -1811,8 +1816,9 @@ elif page == "Test Your Own Image":
                     operation="streamlit_test_own_image",
                 )
                 with st.spinner("Executing RAM++ forward pass..."):
-                    logits, pred_binary = predict_multilabel(
-                        model, image_tensor, threshold=class_threshold, device=device
+                    logits, pred_binary = monitored_predict(
+                        model, image_tensor, class_threshold, device, tag_list,
+                        predict_fn=predict_multilabel,
                     )
                     probs = logits.sigmoid()[0].cpu().numpy()
                     pred_tags_idx = (pred_binary[0] == 1).nonzero(as_tuple=True)[0].cpu().numpy()
@@ -3281,6 +3287,12 @@ elif page == "Test CIFAR-10 Dataset":
 
 elif page == "Model Security Regression Gate":
     render_regression_gate_workspace()
+
+elif page == "🛡️ Semantic Security Firewall":
+    render_semantic_firewall_workspace()
+
+elif page == "Runtime Monitoring":
+    render_runtime_monitoring()
 
 elif page == "Defense Verification Lab":
     workspace_header(
