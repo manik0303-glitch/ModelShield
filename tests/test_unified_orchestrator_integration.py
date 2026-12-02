@@ -242,10 +242,19 @@ class TestUnifiedOrchestratorIntegration(unittest.TestCase):
         try:
             app = AppTest.from_file(str(app_path)).run(timeout=60)
             self.assertFalse(app.exception)
-            workspaces = app.sidebar.radio[0].options
-            self.assertIn("Adaptive Red-Team Orchestrator", workspaces)
-            self.assertIn("Security Passport & Gateway", workspaces)
+            red_workspaces = app.sidebar.radio[0].options
+            self.assertIn("Adaptive Red-Team Orchestrator", red_workspaces)
+            self.assertNotIn("Security Passport & Gateway", red_workspaces)
 
+            app.sidebar.radio[0].set_value("Adaptive Red-Team Orchestrator").run(timeout=60)
+            self.assertFalse(app.exception)
+
+            app.sidebar.button_group(key="ms_team_mode").set_value("Blue Team").run(timeout=60)
+            self.assertFalse(app.exception)
+            blue_workspaces = app.sidebar.radio[0].options
+            self.assertIn("Security Passport & Gateway", blue_workspaces)
+            self.assertNotIn("Adaptive Red-Team Orchestrator", blue_workspaces)
+            app.sidebar.button_group(key="ms_team_mode").set_value("Red Team").run(timeout=60)
             app.sidebar.radio[0].set_value("Adaptive Red-Team Orchestrator").run(timeout=60)
             self.assertFalse(app.exception)
 

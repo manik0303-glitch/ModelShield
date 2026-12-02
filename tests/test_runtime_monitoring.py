@@ -170,6 +170,7 @@ def test_dashboard_workspace_renders_with_and_without_data(monkeypatch, tmp_path
 
     monitor_module._MONITOR = RuntimeMonitor(MonitorConfig(persist=False))
     app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+    app.sidebar.button_group(key="ms_team_mode").set_value("Blue Team").run(timeout=60)
     assert "Runtime Monitoring" in app.sidebar.radio[0].options
     app.sidebar.radio[0].set_value("Runtime Monitoring").run(timeout=60)
     assert not app.exception

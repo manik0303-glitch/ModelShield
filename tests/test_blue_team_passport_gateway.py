@@ -442,6 +442,8 @@ class TestBlueTeamSecurityPassportAndGateway(unittest.TestCase):
         try:
             app = AppTest.from_file(str(app_path)).run(timeout=60)
             self.assertFalse(app.exception)
+            app.sidebar.button_group(key="ms_team_mode").set_value("Blue Team").run(timeout=60)
+            self.assertFalse(app.exception)
             workspaces = app.sidebar.radio[0].options
             self.assertIn("Security Passport & Gateway", workspaces)
 

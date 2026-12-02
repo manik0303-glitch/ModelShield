@@ -8,6 +8,22 @@ from streamlit.testing.v1 import AppTest
 
 APP_PATH = Path(__file__).resolve().parents[1] / "app.py"
 
+BLUE_TEAM_WORKSPACES = {
+    "Security Passport & Gateway",
+    "Model Security Regression Gate",
+    "Defense Verification Lab",
+    "🛡️ Semantic Security Firewall",
+    "Runtime Monitoring",
+}
+
+
+def select_workspace(app, workspace: str, timeout: int = 60):
+    """Select a mission, switching the team rail when the mission belongs to it."""
+    team = "Blue Team" if workspace in BLUE_TEAM_WORKSPACES else "Red Team"
+    app.sidebar.button_group(key="ms_team_mode").set_value(team).run(timeout=timeout)
+    app.sidebar.radio[0].set_value(workspace).run(timeout=timeout)
+    return app
+
 
 @pytest.fixture
 def simulation_demo_images(tmp_path, monkeypatch):
@@ -23,12 +39,21 @@ def test_dashboard_exposes_ram_and_cifar_workspaces():
     app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
 
     assert not app.exception
-    workspaces = app.sidebar.radio[0].options
-    assert "Dataset Tagging Robustness" in workspaces
-    assert "Gradient Masking Lab" in workspaces
-    assert "Test CIFAR-10 Dataset" in workspaces
-    assert "Model Security Regression Gate" in workspaces
-    assert "Defense Verification Lab" in workspaces
+    red_workspaces = app.sidebar.radio[0].options
+    assert "Dataset Tagging Robustness" in red_workspaces
+    assert "Gradient Masking Lab" in red_workspaces
+    assert "Test CIFAR-10 Dataset" in red_workspaces
+    assert "Adaptive Red-Team Orchestrator" in red_workspaces
+    assert "Model Security Regression Gate" not in red_workspaces
+    assert "Defense Verification Lab" not in red_workspaces
+
+    app.sidebar.button_group(key="ms_team_mode").set_value("Blue Team").run(timeout=60)
+    assert not app.exception
+    blue_workspaces = app.sidebar.radio[0].options
+    assert "Security Passport & Gateway" in blue_workspaces
+    assert "Model Security Regression Gate" in blue_workspaces
+    assert "Defense Verification Lab" in blue_workspaces
+    assert "Dataset Tagging Robustness" not in blue_workspaces
 
 
 @pytest.mark.parametrize(
@@ -64,7 +89,7 @@ def test_image_attack_displays_atlas_mapping_after_execution(
     st.cache_resource.clear()
 
     app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-    app.sidebar.radio[0].set_value("Create an Adversarial Image").run(timeout=60)
+    select_workspace(app, "Create an Adversarial Image")
     app.selectbox(key="attack_method").set_value(attack_type).run(timeout=60)
     assert not any(item.value == "MITRE ATLAS Mapping" for item in app.subheader)
     next(button for button in app.button if button.label == "Generate Adversarial Image").click().run(timeout=60)
@@ -83,7 +108,7 @@ def test_image_attack_displays_atlas_mapping_after_execution(
 
 def test_regression_workspace_defaults_to_ram_and_discloses_noise():
     app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-    app.sidebar.radio[0].set_value("Model Security Regression Gate").run(timeout=60)
+    select_workspace(app, "Model Security Regression Gate")
     assert not app.exception
     assert app.radio(key="reg_gate_model_family").value == "Image Tagging (RAM++)"
     assert app.selectbox(key="ram_live_dataset_source").value == "Custom Local Directory"
@@ -92,7 +117,7 @@ def test_regression_workspace_defaults_to_ram_and_discloses_noise():
 
 def test_saved_baseline_cannot_be_used_as_live_demo_model():
     app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-    app.sidebar.radio[0].set_value("Model Security Regression Gate").run(timeout=60)
+    select_workspace(app, "Model Security Regression Gate")
     app.radio(key="ram_live_base_option").set_value("Reuse Active / Saved Baseline Snapshot").run(timeout=60)
     assert not app.exception
     assert app.button(key="ram_btn_run_live_eval").disabled
@@ -109,7 +134,7 @@ def test_loaded_simulated_snapshot_is_identified_before_running_gate():
         ),
         metrics={},
     )
-    app.sidebar.radio[0].set_value("Model Security Regression Gate").run(timeout=60)
+    select_workspace(app, "Model Security Regression Gate")
     assert not app.exception
     assert any("Candidate uses simulated tag dropping" in warning.value for warning in app.warning)
 
@@ -124,7 +149,7 @@ def test_loaded_simulated_snapshot_is_identified_before_running_gate():
 )
 def test_integrated_workspace_can_open_without_loading_a_model(workspace, heading):
     app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-    app.sidebar.radio[0].set_value(workspace).run(timeout=60)
+    select_workspace(app, workspace)
 
     assert not app.exception
     assert any(f">{heading}</h1>" in block.value for block in app.markdown)
@@ -142,7 +167,7 @@ def test_missing_ram_checkpoint_is_reported_without_crashing(
 ):
     monkeypatch.setenv("MODELSHIELD_RAM_PLUS_CHECKPOINT", str(tmp_path / "missing.pth"))
     app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-    app.sidebar.radio[0].set_value(workspace).run(timeout=60)
+    select_workspace(app, workspace)
 
     if workspace == "Dataset Tagging Robustness":
         import json
@@ -194,7 +219,7 @@ def test_cifar_snapshot_remains_available_after_navigation():
     app.session_state["cifar_eval_epsilon"] = 4 / 255
     app.session_state["cifar_eval_pgd_steps"] = 3
 
-    app.sidebar.radio[0].set_value("Test CIFAR-10 Dataset").run(timeout=60)
+    select_workspace(app, "Test CIFAR-10 Dataset")
     assert not app.exception
     assert any("different settings" in item.value for item in app.info)
     assert not any(metric.label == "Clean accuracy" for metric in app.metric)
@@ -216,14 +241,14 @@ def test_cifar_snapshot_remains_available_after_navigation():
     app.checkbox(key="gm_include_random_search").set_value(False).run(timeout=60)
     assert not app.exception
     assert "gm_diag_results" not in app.session_state
-    app.sidebar.radio[0].set_value("Model Security Regression Gate").run(timeout=60)
+    select_workspace(app, "Model Security Regression Gate")
     assert not app.exception
     assert app.session_state["gate_baseline_snapshot"].metadata.num_samples == 8
 
 
 def test_defense_results_are_hidden_when_settings_change():
     app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-    app.sidebar.radio[0].set_value("Defense Verification Lab").run(timeout=60)
+    select_workspace(app, "Defense Verification Lab")
     metrics = {
         "clean_accuracy": 80.0,
         "fgsm_accuracy": 60.0,
@@ -251,7 +276,7 @@ def test_ram_gate_displays_configured_checkpoint(tmp_path, monkeypatch):
     monkeypatch.setenv("MODELSHIELD_RAM_PLUS_CHECKPOINT", str(checkpoint))
 
     app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-    app.sidebar.radio[0].set_value("Model Security Regression Gate").run(timeout=60)
+    select_workspace(app, "Model Security Regression Gate")
     app.radio(key="reg_gate_model_family").set_value("Image Tagging (RAM++)").run(timeout=60)
 
     assert not app.exception
@@ -260,7 +285,7 @@ def test_ram_gate_displays_configured_checkpoint(tmp_path, monkeypatch):
 
 def test_simulation_displays_provenance_and_invalidates_changed_settings(simulation_demo_images):
     app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-    app.sidebar.radio[0].set_value("Gradient Masking Lab").run(timeout=60)
+    select_workspace(app, "Gradient Masking Lab")
     app.sidebar.radio[1].set_value("Fast Diagnostic Simulation (Offline Mock)").run(timeout=60)
     assert any("Offline mock demonstration" in item.value for item in app.warning)
     app.slider[-1].set_value(2).run(timeout=60)
@@ -323,7 +348,7 @@ def test_simulation_displays_failed_and_inconclusive_checks(simulation_demo_imag
         return_value={"passed": False, "errors": ["Test pipeline failure"]},
     ):
         app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-        app.sidebar.radio[0].set_value("Gradient Masking Lab").run(timeout=60)
+        select_workspace(app, "Gradient Masking Lab")
         app.sidebar.radio[1].set_value("Fast Diagnostic Simulation (Offline Mock)").run(timeout=60)
         app.button[0].click().run(timeout=120)
 
@@ -343,7 +368,7 @@ def test_simulation_without_images_does_not_load_model_or_generate_noise(tmp_pat
         "model.load_model.load_ram_plus_mock_model"
     ) as mock_load:
         app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-        app.sidebar.radio[0].set_value("Gradient Masking Lab").run(timeout=60)
+        select_workspace(app, "Gradient Masking Lab")
         app.sidebar.radio[1].set_value("Fast Diagnostic Simulation (Offline Mock)").run(timeout=60)
         app.button[0].click().run(timeout=60)
         assert not app.exception
@@ -362,7 +387,7 @@ def test_dataset_workspace_reports_missing_dataset_and_refuses_synthetic_fallbac
         model, torch.device("cpu"), ["a", "b"], torch.tensor([0.5, 0.5]), None
     )) as mock_load, patch("attacks.ensemble.evaluate_attack_ensemble") as mock_eval:
         app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-        app.sidebar.radio[0].set_value("Dataset Tagging Robustness").run(timeout=60)
+        select_workspace(app, "Dataset Tagging Robustness")
         assert any("Annotated dataset unavailable" in w.value for w in app.warning)
 
         app.button[0].click().run(timeout=60)
@@ -413,7 +438,7 @@ def test_dataset_workspace_loads_tagged_dataset_and_uses_true_labels(tmp_path):
         "evaluation.gradient_masking.analyze_gradient_masking", return_value=diagnostic
     ):
         app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-        app.sidebar.radio[0].set_value("Dataset Tagging Robustness").run(timeout=60)
+        select_workspace(app, "Dataset Tagging Robustness")
         app.text_input(key="ds_annotation_path").set_value(str(ann_path)).run(timeout=60)
         app.text_input(key="ds_image_dir").set_value(str(img_dir)).run(timeout=60)
         app.number_input(key="ds_max_samples").set_value(4).run(timeout=60)
@@ -495,7 +520,7 @@ def test_dataset_workspace_requires_annotation_confirmation_and_handles_zero_cle
         "evaluation.gradient_masking.analyze_gradient_masking", side_effect=fake_diag
     ):
         app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-        app.sidebar.radio[0].set_value("Dataset Tagging Robustness").run(timeout=60)
+        select_workspace(app, "Dataset Tagging Robustness")
         app.text_input(key="ds_annotation_path").set_value(str(ann_path)).run(timeout=60)
         app.text_input(key="ds_image_dir").set_value(str(img_dir)).run(timeout=60)
 

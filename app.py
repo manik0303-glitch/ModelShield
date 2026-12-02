@@ -18,6 +18,7 @@ from ui.theme import (
     workspace_header,
     sidebar_header,
     sidebar_extra_link,
+    team_switcher,
     render_table,
     render_bar_chart,
     render_line_chart,
@@ -1748,11 +1749,54 @@ WORKSPACES = [
     "🛡️ Semantic Security Firewall",
     "Runtime Monitoring",
 ]
-sidebar_header(len(WORKSPACES))
-page = st.sidebar.radio("Missions", WORKSPACES, label_visibility="collapsed")
-st.sidebar.caption("RAM++ · CIFAR-10 · BLUE TEAM")
+
+TEAM_WORKSPACES = {
+    "Red Team": [
+        "RAM++ Image Tagging",
+        "Adaptive Red-Team Orchestrator",
+        "Test Your Own Image",
+        "Create an Adversarial Image",
+        "Dataset Tagging Robustness",
+        "Gradient Masking Lab",
+        "Test CIFAR-10 Dataset",
+    ],
+    "Blue Team": [
+        "Security Passport & Gateway",
+        "Model Security Regression Gate",
+        "Defense Verification Lab",
+        "🛡️ Semantic Security Firewall",
+        "Runtime Monitoring",
+    ],
+}
+TEAM_CAPTIONS = {
+    "Red Team": "ATTACK SURFACES · RECON · ROBUSTNESS",
+    "Blue Team": "DEFENCE · GOVERNANCE · MONITORING",
+}
+
+
+def _on_team_mode_change() -> None:
+    st.session_state.pop("ms_mission", None)
+
+
+mode = team_switcher(
+    list(TEAM_WORKSPACES),
+    default="Red Team",
+    key="ms_team_mode",
+    on_change=_on_team_mode_change,
+)
+team_workspaces = TEAM_WORKSPACES[mode]
+if st.session_state.get("ms_mission") not in team_workspaces:
+    st.session_state["ms_mission"] = team_workspaces[0]
+sidebar_header(len(team_workspaces))
+page = st.sidebar.radio(
+    "Missions",
+    team_workspaces,
+    key="ms_mission",
+    label_visibility="collapsed",
+)
+st.sidebar.caption(TEAM_CAPTIONS[mode])
 sidebar_extra_link("/ResNet_50_Diagnostics", "R50", "ResNet-50 Diagnostics")
-apply_theme(page)
+apply_theme(page, team=mode)
 family = (
     "CIFAR-10" if page in ("Test CIFAR-10 Dataset", "Defense Verification Lab")
     else "RAM++ / CIFAR-10" if page == "Model Security Regression Gate"
@@ -1760,7 +1804,7 @@ family = (
     else "RAM++ · RED TEAM" if page == "Adaptive Red-Team Orchestrator"
     else "RAM++"
 )
-topbar(page, family=family)
+topbar(page, family=family, team=mode)
 
 
 # -------------------- OPTION 0: BLUE TEAM SECURITY PASSPORT & GATEWAY --------------------

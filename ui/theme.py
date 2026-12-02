@@ -318,6 +318,11 @@ hr, [data-testid="stDivider"] { border-color:var(--ms-border) !important; }
 }
 .ms-brand-slash { color:var(--ms-dim); }
 .ms-brand-sub { color:var(--ms-dim); font-size:9px; letter-spacing:.14em; }
+.ms-team-badge {
+  border:1px solid var(--ms-team); border-radius:2px; padding:3px 6px;
+  color:var(--ms-team); font-size:8px; letter-spacing:.08em;
+  text-transform:uppercase;
+}
 .ms-mission-select {
   display:flex; align-items:center; gap:8px; height:26px; padding:0 9px;
   border:1px solid var(--ms-border); border-radius:3px; background:var(--ms-panel);
@@ -491,6 +496,60 @@ hr, [data-testid="stDivider"] { border-color:var(--ms-border) !important; }
 .ms-nav-sep {
   margin:12px 0 4px 2px; font-family:var(--ms-mono); font-size:8px;
   letter-spacing:.14em; text-transform:uppercase; color:var(--ms-dim);
+}
+/* Team switch (Red Team / Blue Team) */
+[data-testid="stSidebar"] [data-testid="stMarkdownContainer"]:has(> .ms-team-head) {
+  margin-bottom:0 !important;
+}
+.ms-team-head {
+  display:flex; align-items:center; justify-content:space-between;
+  margin:2px 0 6px 2px;
+  font-family:var(--ms-mono); font-size:9px; letter-spacing:.13em;
+  text-transform:uppercase; color:var(--ms-muted);
+}
+.ms-team-head .ms-team-state {
+  border:1px solid var(--ms-team); border-radius:2px; padding:0 4px;
+  font-size:8.5px; line-height:14px; color:var(--ms-team);
+}
+[data-testid="stSidebar"] .st-key-ms_team_mode {
+  width:100% !important;
+}
+.st-key-ms_team_mode [data-testid="stButtonGroup"] {
+  width:100% !important; margin:0 0 6px 0;
+}
+.st-key-ms_team_mode [data-testid="stButtonGroup"] > label[data-testid="stWidgetLabel"] {
+  display:none !important;
+}
+.st-key-ms_team_mode [data-testid="stButtonGroup"] > div[role="radiogroup"] {
+  display:flex !important; width:100% !important; max-width:none !important; gap:2px;
+  background:transparent !important; padding:0 !important; border:0 !important;
+}
+.st-key-ms_team_mode [data-testid="stButtonGroup"] button[role="radio"] {
+  flex:1 1 0% !important; width:auto !important; min-width:0 !important;
+  overflow:hidden; border:1px solid var(--ms-border) !important;
+  border-radius:2px !important; background:var(--ms-panel) !important;
+  color:var(--ms-text-2) !important; font-family:var(--ms-mono) !important;
+  font-size:9.5px !important; letter-spacing:.08em; text-transform:uppercase;
+  font-weight:600 !important; padding:0 !important; min-height:30px;
+}
+.st-key-ms_team_mode [data-testid="stButtonGroup"] button[role="radio"] > div {
+  padding:6px 6px !important; width:100% !important;
+}
+.st-key-ms_team_mode [data-testid="stButtonGroup"] button[role="radio"] > div > span {
+  display:block; width:100%; overflow:hidden; text-overflow:ellipsis;
+}
+.st-key-ms_team_mode [data-testid="stButtonGroup"] button[role="radio"]:hover {
+  border-color:var(--ms-border-hi) !important; color:var(--ms-text) !important;
+}
+.st-key-ms_team_mode [data-testid="stButtonGroup"] button[role="radio"][aria-checked="true"] {
+  background:var(--ms-panel-hi) !important; border-color:var(--ms-team) !important;
+  color:var(--ms-text) !important;
+}
+.st-key-ms_team_mode [data-testid="stButtonGroup"] button[role="radio"] p {
+  font-family:var(--ms-mono) !important; font-size:9.5px !important;
+  letter-spacing:.08em; text-transform:uppercase; font-weight:600;
+  margin:0 !important; padding:0 !important; white-space:nowrap;
+  overflow:hidden; text-overflow:ellipsis;
 }
 .ms-nav-extra {
   display:flex; align-items:center; gap:8px; padding:8px 9px 8px 10px;
@@ -844,15 +903,17 @@ def _stylesheet() -> str:
     return css
 
 
-def apply_theme(feature: Optional[str] = None) -> None:
+def apply_theme(feature: Optional[str] = None, team: Optional[str] = None) -> None:
     """Inject the global stylesheet and register chart themes.
 
     ``feature`` selects the accent colour used by the sidebar, header, metric
-    top rules and image corner brackets.
+    top rules and image corner brackets. ``team`` selects the Red/Blue accent.
     """
     accent = str(FEATURES.get(feature or "", {}).get("accent", P["amber"]))
+    team_accent = P["red"] if str(team or "").startswith("Red") else P["green"]
     st.markdown(
-        f"<style>{_FONTS}{_stylesheet()}:root{{--ms-accent:{accent};}}</style>",
+        f"<style>{_FONTS}{_stylesheet()}:root{{--ms-accent:{accent};"
+        f"--ms-team:{team_accent};--ms-team-soft:{team_accent}22;}}</style>",
         unsafe_allow_html=True,
     )
     _register_chart_themes()
@@ -987,16 +1048,21 @@ def status_chip(text: str, tone: str = "") -> str:
     return f"<span class='{cls}'>{html.escape(str(text))}</span>"
 
 
-def topbar(workspace: str, family: str = "RAM++") -> None:
+def topbar(workspace: str, family: str = "RAM++", team: str = "") -> None:
     now = datetime.now(timezone.utc).strftime("%H:%M:%S")
     code = html.escape(str(FEATURES.get(workspace, {}).get("code", "OPS")))
+    team_html = (
+        f"<span class='ms-team-badge'>{html.escape(str(team))}</span>"
+        if team else ""
+    )
     st.markdown(
         "<div class='ms-topbar'>"
         "<div class='ms-brand'><span class='ms-logo'>M</span>"
         "<span class='ms-brand-word'>MODELSHIELD</span>"
         "<span class='ms-brand-slash'>/</span>"
         "<span class='ms-brand-sub'>OPS</span></div>"
-        f"<div class='ms-mission-select'><span>Family</span><span class='sep'>/</span>"
+        f"<div class='ms-mission-select'>{team_html}"
+        "<span>Family</span><span class='sep'>/</span>"
         f"<b>{html.escape(family)}</b><span class='sep'>/</span>"
         f"<span class='id'>{code}</span></div>"
         f"<div class='ms-top-right'>{chip('local runtime', 'green', True)}"
@@ -1012,6 +1078,33 @@ def sidebar_header(count: Optional[int] = None) -> None:
         f"<div class='ms-missions-head'><span>Missions</span>{count_html}</div>",
         unsafe_allow_html=True,
     )
+
+
+def team_switcher(
+    options: Sequence[str],
+    default: str = "Red Team",
+    key: str = "ms_team_mode",
+    on_change: Optional[Any] = None,
+) -> str:
+    """Render the Red Team / Blue Team switch in the mission rail."""
+    options = list(options)
+    current = st.session_state.get(key, default)
+    if current not in options:
+        current = default
+    st.sidebar.markdown(
+        "<div class='ms-team-head'><span>Team</span>"
+        f"<span class='ms-team-state'>{html.escape(str(current))}</span></div>",
+        unsafe_allow_html=True,
+    )
+    chosen = st.sidebar.segmented_control(
+        "Team",
+        options,
+        default=default,
+        key=key,
+        label_visibility="collapsed",
+        on_change=on_change,
+    )
+    return chosen if chosen in options else default
 
 
 def sidebar_extra_link(href: str, code: str, label: str) -> None:
