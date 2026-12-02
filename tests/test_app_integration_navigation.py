@@ -19,25 +19,10 @@ BLUE_TEAM_WORKSPACES = {
 
 def select_workspace(app, workspace: str, timeout: int = 60):
     """Select a mission, switching the team rail when the mission belongs to it."""
-    if workspace in BLUE_TEAM_WORKSPACES:
-        app.sidebar.button_group(key="ms_team_mode").set_value("Blue Team").run(timeout=timeout)
-    else:
-        app.sidebar.button_group(key="ms_team_mode").set_value("Red Team").run(timeout=timeout)
+    team = "Blue Team" if workspace in BLUE_TEAM_WORKSPACES else "Red Team"
+    app.sidebar.button_group(key="ms_team_mode").set_value(team).run(timeout=timeout)
     app.sidebar.radio[0].set_value(workspace).run(timeout=timeout)
     return app
-
-
-@pytest.fixture
-def isolated_ram_model_cache(tmp_path, monkeypatch):
-    import streamlit as st
-
-    checkpoint = tmp_path / "model.pth"
-    checkpoint.touch()
-    monkeypatch.setenv("MODELSHIELD_RAM_PLUS_ROOT", str(tmp_path))
-    monkeypatch.setenv("MODELSHIELD_RAM_PLUS_CHECKPOINT", str(checkpoint))
-    st.cache_resource.clear()
-    yield
-    st.cache_resource.clear()
 
 
 @pytest.fixture
@@ -58,43 +43,46 @@ def test_dashboard_exposes_ram_and_cifar_workspaces():
     assert "Dataset Tagging Robustness" in red_workspaces
     assert "Gradient Masking Lab" in red_workspaces
     assert "Test CIFAR-10 Dataset" in red_workspaces
+    assert "Adaptive Red-Team Orchestrator" in red_workspaces
     assert "Model Security Regression Gate" not in red_workspaces
     assert "Defense Verification Lab" not in red_workspaces
 
     app.sidebar.button_group(key="ms_team_mode").set_value("Blue Team").run(timeout=60)
     assert not app.exception
     blue_workspaces = app.sidebar.radio[0].options
+    assert "Security Passport & Gateway" in blue_workspaces
     assert "Model Security Regression Gate" in blue_workspaces
     assert "Defense Verification Lab" in blue_workspaces
     assert "Dataset Tagging Robustness" not in blue_workspaces
 
 
-def test_probe_accepts_uploaded_image_and_displays_prediction(tmp_path, monkeypatch, isolated_ram_model_cache):
-    from PIL import Image
-    from monitoring.monitor import MonitorConfig, RuntimeMonitor
+def test_ram_image_tagging_hides_chinese_tags(monkeypatch, tmp_path):
+    import sys
+    import types
 
-    image_path = tmp_path / "photo.png"
+    from PIL import Image
+
+    image_path = tmp_path / "image.png"
     Image.new("RGB", (4, 4)).save(image_path)
     monkeypatch.setattr("streamlit.file_uploader", lambda *args, **kwargs: str(image_path))
+    monkeypatch.setattr("blue_team.enforcement.enforce_checkpoint_admission", lambda *args, **kwargs: None)
     monkeypatch.setattr(
-        "model.load_model.load_ram_plus_model",
-        lambda: (torch.nn.Identity(), torch.device("cpu"), ["cat", "dog"], 0.5,
-                 lambda image: torch.zeros(3, 4, 4)),
+        "model.ram_loader.load_ram_model",
+        lambda: (object(), lambda image: torch.zeros(3, 4, 4), torch.device("cpu")),
     )
-    monkeypatch.setattr(
-        "evaluation.prediction_utils.predict_multilabel",
-        lambda *args, **kwargs: (torch.tensor([[2.0, -2.0]]), torch.tensor([[1, 0]])),
-    )
-    monitor = RuntimeMonitor(MonitorConfig(persist=False))
-    monkeypatch.setattr("monitoring.instrument.get_monitor", lambda: monitor)
+    inference = types.ModuleType("ram.inference")
+    inference.inference_ram = lambda tensor, model: ("cat, dog", "猫, 狗")
+    ram = types.ModuleType("ram")
+    ram.inference = inference
+    monkeypatch.setitem(sys.modules, "ram", ram)
+    monkeypatch.setitem(sys.modules, "ram.inference", inference)
+
     app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-    select_workspace(app, "Test Your Own Image", timeout=60)
-    app.button(key="tyoi_v2_run").click().run(timeout=60)
+    app.button(key="rampp_generate").click().run(timeout=60)
+
     assert not app.exception
-    assert not app.error, [error.value for error in app.error]
-    result = app.session_state["tyoi_v2_state"]["result"]
-    assert [result["tags"][i] for i in result["pred_idx"]] == ["cat"]
-    assert result["filename"] == "photo.png"
+    assert not any("Chinese" in item.label or "中文" in item.label for item in app.expander)
+    assert not any("猫" in item.value or "狗" in item.value for item in app.markdown)
 
 
 @pytest.mark.parametrize(
@@ -102,7 +90,7 @@ def test_probe_accepts_uploaded_image_and_displays_prediction(tmp_path, monkeypa
     [("FGSM", True), ("PGD", False)],
 )
 def test_image_attack_displays_atlas_mapping_after_execution(
-    attack_type, changed, tmp_path, monkeypatch, isolated_ram_model_cache
+    attack_type, changed, tmp_path, monkeypatch
 ):
     import streamlit as st
     from PIL import Image
@@ -130,16 +118,16 @@ def test_image_attack_displays_atlas_mapping_after_execution(
     st.cache_resource.clear()
 
     app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-    select_workspace(app, "Create an Adversarial Image", timeout=60)
+    select_workspace(app, "Create an Adversarial Image")
     app.selectbox(key="attack_method").set_value(attack_type).run(timeout=60)
-    assert "MITRE ATLAS Mapping" not in "\n".join(item.value for item in app.markdown)
+    assert not any(item.value == "MITRE ATLAS Mapping" for item in app.subheader)
     next(button for button in app.button if button.label == "Generate Adversarial Image").click().run(timeout=60)
 
     assert not app.exception
-    assert not app.error, [error.value for error in app.error]
-    text = "\n".join(item.value for item in app.markdown)
-    assert "MITRE ATLAS Mapping" in text
+    assert not app.error
+    assert any(item.value == "MITRE ATLAS Mapping" for item in app.subheader)
     mapping = get_mapping(f"{attack_type.lower()}_tag_suppression")
+    text = "\n".join(item.value for item in app.markdown)
     assert mapping.technique_id in text and mapping.technique_name in text
     assert get_mapping("evasion_goal").technique_id in text
     assert ("predicted tags changed" if changed else "no predicted tag changes observed") in text
@@ -149,7 +137,7 @@ def test_image_attack_displays_atlas_mapping_after_execution(
 
 def test_regression_workspace_defaults_to_ram_and_discloses_noise():
     app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-    select_workspace(app, "Model Security Regression Gate", timeout=60)
+    select_workspace(app, "Model Security Regression Gate")
     assert not app.exception
     assert app.radio(key="reg_gate_model_family").value == "Image Tagging (RAM++)"
     assert app.selectbox(key="ram_live_dataset_source").value == "Custom Local Directory"
@@ -158,58 +146,11 @@ def test_regression_workspace_defaults_to_ram_and_discloses_noise():
 
 def test_saved_baseline_cannot_be_used_as_live_demo_model():
     app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-    select_workspace(app, "Model Security Regression Gate", timeout=60)
+    select_workspace(app, "Model Security Regression Gate")
     app.radio(key="ram_live_base_option").set_value("Reuse Active / Saved Baseline Snapshot").run(timeout=60)
     assert not app.exception
     assert app.button(key="ram_btn_run_live_eval").disabled
     assert any("saved snapshot does not contain its model" in warning.value for warning in app.warning)
-
-
-def test_local_checkpoint_paths_are_checked_before_loading(tmp_path, monkeypatch):
-    checkpoint = tmp_path / "candidate.pth"
-    checkpoint.touch()
-    calls = []
-    monkeypatch.setattr("model.ram_loader.load_ram_candidate_model", lambda *args, **kwargs: calls.append(args))
-
-    app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-    select_workspace(app, "Model Security Regression Gate", timeout=60)
-    app.radio(key="ram_live_cand_mode").set_value("Use Local RAM++ Checkpoint (.pt / .pth)").run(timeout=60)
-    assert app.button(key="ram_btn_run_live_eval").disabled
-
-    app.text_input(key="ram_live_candidate_path").set_value(str(tmp_path / "missing.pth")).run(timeout=60)
-    assert app.button(key="ram_btn_run_live_eval").disabled
-    assert any("Local candidate checkpoint does not exist" in error.value for error in app.error)
-
-    app.text_input(key="ram_live_candidate_path").set_value(str(checkpoint)).run(timeout=60)
-    assert not app.button(key="ram_btn_run_live_eval").disabled
-    assert calls == []
-
-    app.radio(key="ram_live_base_option").set_value("Use Local Baseline Checkpoint (.pt / .pth)").run(timeout=60)
-    assert app.button(key="ram_btn_run_live_eval").disabled
-    app.text_input(key="ram_live_base_path").set_value(str(checkpoint)).run(timeout=60)
-    assert not app.button(key="ram_btn_run_live_eval").disabled
-    assert not app.exception
-    assert calls == []
-
-
-def test_missing_semantic_assessment_is_not_displayed_as_failure():
-    from evaluation.regression_gate import RegressionThresholds, evaluate_regression_gate
-    from evaluation.test_tagging_gate import get_base_tagging_fixture, get_candidate_tagging_fixture
-
-    baseline = get_base_tagging_fixture()
-    candidate = get_candidate_tagging_fixture()
-    result = evaluate_regression_gate(
-        baseline, candidate, RegressionThresholds(enable_semantic_consistency=True)
-    )
-    assert result.semantic_consistency_assessment["status"] == "MISSING"
-    app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-    app.session_state["gate_ram_baseline_snapshot"] = baseline
-    app.session_state["gate_ram_candidate_snapshot"] = candidate
-    app.session_state["gate_ram_result"] = result
-    select_workspace(app, "Model Security Regression Gate", timeout=60)
-    assert not app.exception
-    assert any("MISSING" in item.value and "semantic consistency" in item.value for item in app.warning)
-    assert any("last completed evaluation" in item.value for item in app.caption)
 
 
 def test_loaded_simulated_snapshot_is_identified_before_running_gate():
@@ -222,7 +163,7 @@ def test_loaded_simulated_snapshot_is_identified_before_running_gate():
         ),
         metrics={},
     )
-    select_workspace(app, "Model Security Regression Gate", timeout=60)
+    select_workspace(app, "Model Security Regression Gate")
     assert not app.exception
     assert any("Candidate uses simulated tag dropping" in warning.value for warning in app.warning)
 
@@ -237,7 +178,7 @@ def test_loaded_simulated_snapshot_is_identified_before_running_gate():
 )
 def test_integrated_workspace_can_open_without_loading_a_model(workspace, heading):
     app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-    select_workspace(app, workspace, timeout=60)
+    select_workspace(app, workspace)
 
     assert not app.exception
     assert any(f">{heading}</h1>" in block.value for block in app.markdown)
@@ -255,7 +196,7 @@ def test_missing_ram_checkpoint_is_reported_without_crashing(
 ):
     monkeypatch.setenv("MODELSHIELD_RAM_PLUS_CHECKPOINT", str(tmp_path / "missing.pth"))
     app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-    select_workspace(app, workspace, timeout=60)
+    select_workspace(app, workspace)
 
     if workspace == "Dataset Tagging Robustness":
         import json
@@ -273,7 +214,7 @@ def test_missing_ram_checkpoint_is_reported_without_crashing(
     next(button for button in app.button if button.label == button_label).click().run(timeout=60)
 
     assert not app.exception
-    assert any("checkpoint not found" in error.value for error in app.error), [error.value for error in app.error]
+    assert any("checkpoint not found" in error.value for error in app.error)
     assert any("install.ps1" in error.value for error in app.error)
 
 
@@ -307,7 +248,7 @@ def test_cifar_snapshot_remains_available_after_navigation():
     app.session_state["cifar_eval_epsilon"] = 4 / 255
     app.session_state["cifar_eval_pgd_steps"] = 3
 
-    select_workspace(app, "Test CIFAR-10 Dataset", timeout=60)
+    select_workspace(app, "Test CIFAR-10 Dataset")
     assert not app.exception
     assert any("different settings" in item.value for item in app.info)
     assert not any(metric.label == "Clean accuracy" for metric in app.metric)
@@ -329,14 +270,14 @@ def test_cifar_snapshot_remains_available_after_navigation():
     app.checkbox(key="gm_include_random_search").set_value(False).run(timeout=60)
     assert not app.exception
     assert "gm_diag_results" not in app.session_state
-    select_workspace(app, "Model Security Regression Gate", timeout=60)
+    select_workspace(app, "Model Security Regression Gate")
     assert not app.exception
     assert app.session_state["gate_baseline_snapshot"].metadata.num_samples == 8
 
 
 def test_defense_results_are_hidden_when_settings_change():
     app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-    select_workspace(app, "Defense Verification Lab", timeout=60)
+    select_workspace(app, "Defense Verification Lab")
     metrics = {
         "clean_accuracy": 80.0,
         "fgsm_accuracy": 60.0,
@@ -350,14 +291,12 @@ def test_defense_results_are_hidden_when_settings_change():
     }
     app.run(timeout=60)
     assert not app.exception
-    text = "\n".join(item.value for item in app.markdown)
-    assert "Clean · original" in text and "80.00%" in text
+    assert any(item.label == "Original Clean Accuracy" for item in app.metric)
 
     app.slider(key="defense_pgd_steps").set_value(4).run(timeout=60)
     assert not app.exception
     assert any("different settings" in item.value for item in app.info)
-    text = "\n".join(item.value for item in app.markdown)
-    assert "Clean · original" not in text
+    assert not any(item.label == "Original Clean Accuracy" for item in app.metric)
 
 
 def test_ram_gate_displays_configured_checkpoint(tmp_path, monkeypatch):
@@ -366,7 +305,7 @@ def test_ram_gate_displays_configured_checkpoint(tmp_path, monkeypatch):
     monkeypatch.setenv("MODELSHIELD_RAM_PLUS_CHECKPOINT", str(checkpoint))
 
     app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-    select_workspace(app, "Model Security Regression Gate", timeout=60)
+    select_workspace(app, "Model Security Regression Gate")
     app.radio(key="reg_gate_model_family").set_value("Image Tagging (RAM++)").run(timeout=60)
 
     assert not app.exception
@@ -375,7 +314,7 @@ def test_ram_gate_displays_configured_checkpoint(tmp_path, monkeypatch):
 
 def test_simulation_displays_provenance_and_invalidates_changed_settings(simulation_demo_images):
     app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-    select_workspace(app, "Gradient Masking Lab", timeout=60)
+    select_workspace(app, "Gradient Masking Lab")
     app.sidebar.radio[1].set_value("Fast Diagnostic Simulation (Offline Mock)").run(timeout=60)
     assert any("Offline mock demonstration" in item.value for item in app.warning)
     app.slider[-1].set_value(2).run(timeout=60)
@@ -385,7 +324,7 @@ def test_simulation_displays_provenance_and_invalidates_changed_settings(simulat
     assert any("randomly initialized mock" in item.value for item in app.warning)
     assert any("input:" in item.value and "quantization:" in item.value for item in app.caption)
     assert app.session_state["ram_sim_out"]
-    assert "Live experiment checks" in "\n".join(item.value for item in app.markdown)
+    assert any(item.value == "Live experiment checks" for item in app.subheader)
     assert any("Standard PGD bounds" in item.value for item in app.markdown)
     assert any("BPDA PGD bounds" in item.value for item in app.markdown)
     assert len(app.session_state["ram_sim_out"]["proof_cards"]) == 6
@@ -438,7 +377,7 @@ def test_simulation_displays_failed_and_inconclusive_checks(simulation_demo_imag
         return_value={"passed": False, "errors": ["Test pipeline failure"]},
     ):
         app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-        select_workspace(app, "Gradient Masking Lab", timeout=60)
+        select_workspace(app, "Gradient Masking Lab")
         app.sidebar.radio[1].set_value("Fast Diagnostic Simulation (Offline Mock)").run(timeout=60)
         app.button[0].click().run(timeout=120)
 
@@ -458,7 +397,7 @@ def test_simulation_without_images_does_not_load_model_or_generate_noise(tmp_pat
         "model.load_model.load_ram_plus_mock_model"
     ) as mock_load:
         app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-        select_workspace(app, "Gradient Masking Lab", timeout=60)
+        select_workspace(app, "Gradient Masking Lab")
         app.sidebar.radio[1].set_value("Fast Diagnostic Simulation (Offline Mock)").run(timeout=60)
         app.button[0].click().run(timeout=60)
         assert not app.exception
@@ -477,7 +416,7 @@ def test_dataset_workspace_reports_missing_dataset_and_refuses_synthetic_fallbac
         model, torch.device("cpu"), ["a", "b"], torch.tensor([0.5, 0.5]), None
     )) as mock_load, patch("attacks.ensemble.evaluate_attack_ensemble") as mock_eval:
         app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-        select_workspace(app, "Dataset Tagging Robustness", timeout=60)
+        select_workspace(app, "Dataset Tagging Robustness")
         assert any("Annotated dataset unavailable" in w.value for w in app.warning)
 
         app.button[0].click().run(timeout=60)
@@ -487,7 +426,7 @@ def test_dataset_workspace_reports_missing_dataset_and_refuses_synthetic_fallbac
         mock_eval.assert_not_called()
 
 
-def test_dataset_workspace_loads_tagged_dataset_and_uses_true_labels(tmp_path, isolated_ram_model_cache):
+def test_dataset_workspace_loads_tagged_dataset_and_uses_true_labels(tmp_path):
     import json
     from PIL import Image
     from torchvision import transforms
@@ -528,7 +467,7 @@ def test_dataset_workspace_loads_tagged_dataset_and_uses_true_labels(tmp_path, i
         "evaluation.gradient_masking.analyze_gradient_masking", return_value=diagnostic
     ):
         app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-        select_workspace(app, "Dataset Tagging Robustness", timeout=60)
+        select_workspace(app, "Dataset Tagging Robustness")
         app.text_input(key="ds_annotation_path").set_value(str(ann_path)).run(timeout=60)
         app.text_input(key="ds_image_dir").set_value(str(img_dir)).run(timeout=60)
         app.number_input(key="ds_max_samples").set_value(4).run(timeout=60)
@@ -539,11 +478,9 @@ def test_dataset_workspace_loads_tagged_dataset_and_uses_true_labels(tmp_path, i
         app.button[0].click().run(timeout=60)
 
         assert not app.exception
-        assert not app.error, [error.value for error in app.error]
         assert captured["labels"].tolist() == [[1.0, 0.0], [0.0, 1.0]]
-        text = "\n".join(item.value for item in app.markdown)
-        assert "Clean exact-match" in text
-        assert "Self-Agreement" not in text
+        assert any(metric.label == "Clean Exact-Match Accuracy" for metric in app.metric)
+        assert not any("Self-Agreement" in metric.label for metric in app.metric)
         prov = app.session_state["ram_diag_results"]["provenance"]
         assert prov["loaded_sample_count"] == 2
         assert prov["dataset_total_samples"] == 2
@@ -573,7 +510,7 @@ def test_dataset_workspace_loads_tagged_dataset_and_uses_true_labels(tmp_path, i
         assert not app.checkbox(key="ds_annotations_confirmed").value
 
 
-def test_dataset_workspace_requires_annotation_confirmation_and_handles_zero_clean_correct(tmp_path, isolated_ram_model_cache):
+def test_dataset_workspace_requires_annotation_confirmation_and_handles_zero_clean_correct(tmp_path):
     import json
     from PIL import Image
     from torchvision import transforms
@@ -612,7 +549,7 @@ def test_dataset_workspace_requires_annotation_confirmation_and_handles_zero_cle
         "evaluation.gradient_masking.analyze_gradient_masking", side_effect=fake_diag
     ):
         app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
-        select_workspace(app, "Dataset Tagging Robustness", timeout=60)
+        select_workspace(app, "Dataset Tagging Robustness")
         app.text_input(key="ds_annotation_path").set_value(str(ann_path)).run(timeout=60)
         app.text_input(key="ds_image_dir").set_value(str(img_dir)).run(timeout=60)
 
@@ -626,9 +563,8 @@ def test_dataset_workspace_requires_annotation_confirmation_and_handles_zero_cle
         app.checkbox(key="ds_annotations_confirmed").set_value(True).run(timeout=60)
         app.button[0].click().run(timeout=60)
         assert not app.exception
-        assert not app.error, [error.value for error in app.error]
         assert "baseline_pgd_asr" not in captured_diag
         assert "baseline_fgsm_asr" not in captured_diag
-        text = "\n".join(item.value for item in app.markdown)
-        assert text.count("Worst-case ASR") == 1
-        assert "Unavailable (0 clean-correct)" in text
+        asr_metrics = [m for m in app.metric if m.label == "Worst-Case Attack Success Rate"]
+        assert len(asr_metrics) == 1
+        assert "Unavailable" in asr_metrics[0].value

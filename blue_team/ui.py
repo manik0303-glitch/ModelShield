@@ -327,10 +327,13 @@ def _render_live_clearance_center() -> None:
             with n_col:
                 render_evidence_network(selected_model, evidence_all, policy, key_prefix="live_net")
                 # Compact evidence binding triggers
-                eb1, eb2, eb3 = st.columns(3)
+                eb1, eb2, eb3, eb4 = st.columns(4)
                 ci_ev_p = PROJECT_ROOT / "ci_out" / "rampp_gate_evidence.json"
                 snap_p = PROJECT_ROOT / "ci" / "baselines" / "rampp_baseline_snapshot.json"
                 prov_p = PROJECT_ROOT / "ci" / "baselines" / "rampp_baseline_provenance.json"
+                runs_dir = PROJECT_ROOT / "results" / "runs"
+                run_files = sorted(runs_dir.glob("*.json"), reverse=True) if runs_dir.is_dir() else []
+                active_rt = st.session_state.get("current_mission_run")
                 with eb1:
                     if st.button("Bind CI Gate", disabled=not ci_ev_p.is_file(), key="cc_bind_ci", use_container_width=True):
                         gateway.bind_ci_gate_file(selected_model.model_id, ci_ev_p)
@@ -343,6 +346,12 @@ def _render_live_clearance_center() -> None:
                     has_sess = st.session_state.get("gate_result") is not None and st.session_state.get("gate_candidate_snapshot") is not None
                     if st.button("Bind Session Gate", disabled=not has_sess, key="cc_bind_sess", use_container_width=True):
                         gateway.bind_regression_result(selected_model.model_id, st.session_state["gate_result"], st.session_state["gate_candidate_snapshot"])
+                        st.rerun()
+                with eb4:
+                    can_bind_rt = active_rt is not None or bool(run_files)
+                    if st.button("Bind Red-Team Run", disabled=not can_bind_rt, key="cc_bind_rt", use_container_width=True):
+                        rt_payload = active_rt if active_rt is not None else run_files[0]
+                        gateway.bind_red_team_run(selected_model.model_id, rt_payload)
                         st.rerun()
             with i_col:
                 live_int = gateway.verify_model_integrity(selected_model.model_id, actor="integrity_inspector")

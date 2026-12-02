@@ -159,6 +159,17 @@ FEATURES: Dict[str, Dict[str, object]] = {
             ("Output", "Technical debrief"),
         ],
     },
+    "Adaptive Red-Team Orchestrator": {
+        "code": "RED", "icon": "⚑", "accent": P["red"], "kicker": "Adaptive Red Team",
+        "path": ["image", "preflight", "fgsm", "pgd", "defense", "debrief"],
+        "chips": ["RAM++ Swin-L", "replayable", "copilot"],
+        "context": [
+            ("Target", "RAM++ · Swin-L"),
+            ("Attack", "Adaptive FGSM / PGD"),
+            ("Evidence", "Replay + Batch GPU"),
+            ("Output", "Passport-bindable audit"),
+        ],
+    },
     "Runtime Monitoring": {
         "code": "MON", "icon": "◉", "accent": P["green"], "kicker": "Monitoring",
         "path": ["requests", "telemetry", "drift checks", "alerts", "IR triage"],
@@ -307,6 +318,11 @@ hr, [data-testid="stDivider"] { border-color:var(--ms-border) !important; }
 }
 .ms-brand-slash { color:var(--ms-dim); }
 .ms-brand-sub { color:var(--ms-dim); font-size:9.5px; letter-spacing:.14em; }
+.ms-team-badge {
+  border:1px solid var(--ms-team); border-radius:2px; padding:3px 6px;
+  color:var(--ms-team); font-size:8px; letter-spacing:.08em;
+  text-transform:uppercase;
+}
 .ms-mission-select {
   display:flex; align-items:center; gap:8px; height:26px; padding:0 9px;
   border:1px solid var(--ms-border); border-radius:3px; background:var(--ms-panel);
