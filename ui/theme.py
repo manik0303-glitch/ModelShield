@@ -170,6 +170,17 @@ FEATURES: Dict[str, Dict[str, object]] = {
             ("Output", "Masking report"),
         ],
     },
+    "Security Passport & Gateway": {
+        "code": "PASS", "icon": "⛨", "accent": P["green"], "kicker": "Blue Team · Zero Trust",
+        "path": ["register", "static safety", "sha-256", "evidence", "passport", "admit"],
+        "chips": ["supply chain", "admission gateway", "ATLAS"],
+        "context": [
+            ("Target", "RAM++ · Swin-L"),
+            ("Control", "Mandatory Admission Gateway"),
+            ("Integrity", "SHA-256 + Static Scan"),
+            ("Output", "Verifiable Security Passport"),
+        ],
+    },
 }
 
 _FONTS = (
@@ -1208,10 +1219,14 @@ def render_line_chart(*args, **kwargs) -> None:
 _STATUS_TONES = {
     "PASS": "ok", "OK": "ok", "TRUE": "ok", "YES": "ok", "CLEAN": "ok",
     "RETAIN": "ok", "SUCCESS": "ok", "VALID": "ok", "PRESENT": "ok",
+    "ADMIT": "ok", "ACTIVE": "ok", "APPROVED": "ok",
     "WARN": "warn", "WARNING": "warn", "SUSPICIOUS": "warn", "PENDING": "warn",
     "INCONCLUSIVE": "warn", "SKIPPED": "warn", "PARTIAL": "warn",
+    "NOT_RUN": "warn", "EXPIRED": "warn", "REGISTERED": "info",
     "FAIL": "bad", "FAILED": "bad", "FALSE": "bad", "NO": "bad",
     "LOST": "bad", "ERROR": "bad", "CRITICAL": "bad",
+    "DENY": "bad", "QUARANTINE": "bad", "QUARANTINED": "bad",
+    "REVOKED": "bad", "REJECTED": "bad", "HIGH": "bad",
     "INJECT": "info", "INFO": "info", "RUNNING": "info", "NEW": "info",
 }
 
