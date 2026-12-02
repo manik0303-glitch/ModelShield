@@ -148,6 +148,17 @@ FEATURES: Dict[str, Dict[str, object]] = {
             ("Output", "Technical debrief"),
         ],
     },
+    "Runtime Monitoring": {
+        "code": "MON", "icon": "◉", "accent": P["green"], "kicker": "Monitoring",
+        "path": ["requests", "telemetry", "drift checks", "alerts", "IR triage"],
+        "chips": ["live telemetry", "threshold alerts"],
+        "context": [
+            ("Target", "RAM++ · Swin-L"),
+            ("Signals", "Tags · latency · errors"),
+            ("Alerts", "Configured thresholds"),
+            ("Output", "IR triage queue"),
+        ],
+    },
     "ResNet-50 Diagnostics": {
         "code": "R50", "icon": "⌁", "accent": P["cyan"], "kicker": "Diagnostics",
         "path": ["photos", "resnet-50", "attacks", "masking signals"],
