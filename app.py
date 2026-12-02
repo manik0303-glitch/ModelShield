@@ -1734,6 +1734,7 @@ def render_regression_gate_workspace():
 WORKSPACES = [
     "RAM++ Image Tagging",
     "Security Passport & Gateway",
+    "Adaptive Red-Team Orchestrator",
     "Test Your Own Image",
     "Create an Adversarial Image",
     "Dataset Tagging Robustness",
@@ -1751,6 +1752,7 @@ family = (
     "CIFAR-10" if page in ("Test CIFAR-10 Dataset", "Defense Verification Lab")
     else "RAM++ / CIFAR-10" if page == "Model Security Regression Gate"
     else "RAM++ · BLUE TEAM" if page == "Security Passport & Gateway"
+    else "RAM++ · RED TEAM" if page == "Adaptive Red-Team Orchestrator"
     else "RAM++"
 )
 topbar(page, family=family)
@@ -1761,6 +1763,19 @@ if page == "Security Passport & Gateway":
     from blue_team.ui import render_blue_team_passport_workspace
 
     render_blue_team_passport_workspace()
+
+
+# -------------------- OPTION 0B: ADAPTIVE RED-TEAM ORCHESTRATOR --------------------
+elif page == "Adaptive Red-Team Orchestrator":
+    from orchestrator.ui import render_red_team_mission_lab
+
+    workspace_header(
+        page,
+        "Adaptive Red-Team Orchestrator",
+        "Autonomous FGSM/PGD tag-suppression mission lab with Swin-L forensic heatmaps, "
+        "replay audit, batch analytics, and Blue Team evidence export.",
+    )
+    render_red_team_mission_lab(embedded=True)
 
 
 # -------------------- OPTION 1: TEST OWN IMAGE --------------------

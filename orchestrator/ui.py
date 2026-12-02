@@ -2,22 +2,33 @@
 ModelShield Adaptive Red-Team Mission Lab - Live Neural Network Mission Experience
 Compact, interactive cybersecurity investigation environment inspired by TryHackMe.
 """
+import base64
+import hashlib
+import io
 import json
 import os
 import time
+import zipfile
 from html import escape
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 import torch
+from PIL import Image
 
 from orchestrator.copilot import InvestigationCopilot
 from orchestrator.engine import RedTeamOrchestrator
 
-# RAM++ is the only target model for this workspace.
-from model.ram_adapter import get_ram_model
+# RAM++ is the only target model for this workspace (research evaluation path).
+from model.ram_adapter import (
+    get_baseline,
+    get_ram_model,
+    new_investigation_id,
+    preprocess_pil,
+)
 
 
 class ModelConfigurationError(Exception):
@@ -482,7 +493,188 @@ def _kpi_grid(cards: List[Dict[str, str]]) -> str:
     return "".join(out)
 
 
-def render_red_team_mission_lab():
+def _render_inline_investigation_setup(
+    *,
+    budget_limit_default: int = 5,
+    epsilon_default: float = 8 / 255,
+    pgd_steps_default: int = 10,
+    quant_levels_default: int = 16,
+):
+    """Inline image acquisition + Mission Scope controls (replaces standalone red_team_app.py sidebar)."""
+    setup_col, scope_col = st.columns([1.35, 1.15])
+    with setup_col:
+        with st.container(border=True):
+            st.markdown("#### 🔬 Target Investigation Image (RAM++ Swin-L)")
+            uploaded = st.file_uploader(
+                "Upload investigation image (JPG, JPEG, PNG)",
+                type=["jpg", "jpeg", "png"],
+                key="red_team_upload",
+            )
+            if uploaded is not None:
+                image_bytes = uploaded.getvalue()
+                image_hash = hashlib.sha256(image_bytes).hexdigest()
+                previous = st.session_state.get("investigation", {})
+                if previous.get("_bytes_hash") != image_hash:
+                    st.session_state.pop("investigation", None)
+                    st.session_state.pop("current_mission_run", None)
+                    st.session_state.pop("feature_red_team", None)
+                    st.session_state["active_sample_idx"] = 0
+                    st.session_state["active_path_node"] = "DECISION"
+                    try:
+                        image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+                        with st.spinner("Running RAM++ clean baseline..."):
+                            model, device = get_ram_model()
+                            pixel_tensor = preprocess_pil(image)
+                            baseline = get_baseline(pixel_tensor, model, device)
+                        st.session_state["investigation"] = {
+                            "id": new_investigation_id(),
+                            "_bytes_hash": image_hash,
+                            "image_bytes": image_bytes,
+                            "image_pil": image,
+                            "pixel_tensor": pixel_tensor,
+                            "filename": uploaded.name,
+                            "ram_baseline": baseline,
+                            "model_meta": getattr(model, "model_metadata", {}),
+                        }
+                    except Exception as error:
+                        st.error(f"RAM++ baseline failed: {error}")
+
+                investigation = st.session_state.get("investigation")
+                if investigation:
+                    p1, p2 = st.columns([1, 1.6])
+                    with p1:
+                        st.image(investigation["image_pil"], caption=investigation["filename"], use_container_width=True)
+                    with p2:
+                        st.success(f"Baseline ready · `{investigation['id']}`")
+                        tags_preview = investigation["ram_baseline"].get("tags", [])
+                        st.caption(f"Detected {len(tags_preview)} clean reference tags:")
+                        st.write(", ".join(tags_preview[:15]) + ("…" if len(tags_preview) > 15 else ""))
+            else:
+                st.session_state.pop("investigation", None)
+                st.info("Upload an image to anchor the RAM++ clean baseline before launching a mission.")
+
+    with scope_col:
+        with st.container(border=True):
+            st.markdown("#### ⚙️ Mission Scope & Budget")
+            s1, s2 = st.columns(2)
+            with s1:
+                budget_limit = st.slider(
+                    "Operations Budget (Probes)",
+                    min_value=3, max_value=8, value=budget_limit_default, step=1,
+                    key="rt_budget_limit",
+                    help="Max testing actions permitted.",
+                )
+                pgd_steps = st.slider(
+                    "PGD Ascent Iterations",
+                    min_value=5, max_value=25, value=pgd_steps_default, step=5,
+                    key="rt_pgd_steps",
+                    help="Number of projected gradient ascent steps.",
+                )
+            with s2:
+                epsilon = st.slider(
+                    "L-infinity Epsilon (Budget)",
+                    min_value=0.01, max_value=0.10, value=epsilon_default, step=0.005, format="%.4f",
+                    key="rt_epsilon",
+                    help="Maximum allowable pixel perturbation.",
+                )
+                quant_levels = st.selectbox(
+                    "Defense Quantization Bins",
+                    options=[8, 16, 32], index=[8, 16, 32].index(quant_levels_default),
+                    key="rt_quant_levels",
+                )
+            st.caption(f"Budget ε = {epsilon:.4f} (~{int(round(epsilon * 255))}/255 max pixel shift) · Research evaluation path (isolated from production gate).")
+            run_btn = st.button("🚀 Launch Red-Team Mission", type="primary", use_container_width=True, key="rt_launch_btn")
+
+    return budget_limit, epsilon, pgd_steps, quant_levels, run_btn
+
+
+def _render_batch_evidence_analytics() -> None:
+    """Read-only recorded GPU/batch Red-Team analytics (zero model loading)."""
+    st.markdown("#### 📊 Recorded Batch Red-Team Evidence (Read-Only)")
+    st.caption("Inspect recorded RAM++ batch evaluation archives (`ModelShield_GPU_Results.zip`) or local `results/batch/` runs without re-running GPU experiments.")
+
+    local_batches = sorted(Path("results/batch").glob("*/batch_results.json"), reverse=True) if Path("results/batch").is_dir() else []
+    src_col1, src_col2 = st.columns([1.4, 1])
+    with src_col1:
+        uploaded_zip = st.file_uploader("Upload GPU/Batch Results Archive (.zip)", type=["zip"], key="rt_batch_zip")
+    with src_col2:
+        default_zip = Path.home() / "Downloads" / "ModelShield_GPU_Results.zip"
+        local_zip_str = st.text_input(
+            "Or local archive path (.zip)",
+            value=str(default_zip) if default_zip.is_file() else "",
+            key="rt_batch_zip_path",
+        )
+
+    reports: Dict[str, Any] = {}
+    source_obj: Any = None
+    if uploaded_zip is not None:
+        source_obj = io.BytesIO(uploaded_zip.getvalue())
+    elif local_zip_str.strip() and Path(local_zip_str.strip().strip('"')).is_file():
+        source_obj = Path(local_zip_str.strip().strip('"'))
+
+    if source_obj is not None:
+        try:
+            with zipfile.ZipFile(source_obj) as zf:
+                names = set(zf.namelist())
+                for name in sorted(names):
+                    if not name.endswith("/batch_results.json"):
+                        continue
+                    rep = json.loads(zf.read(name))
+                    prefix = name.rsplit("/", 1)[0]
+                    csv_name = prefix + "/batch_results.csv"
+                    if csv_name in names and {"configuration", "dataset_inventory", "aggregate", "run_ids"} <= rep.keys():
+                        reports[prefix] = (rep, zf.read(csv_name))
+        except Exception as exc:
+            st.error(f"Cannot read batch ZIP archive: {exc}")
+            return
+    elif local_batches:
+        for bpath in local_batches:
+            csv_path = bpath.parent / "batch_results.csv"
+            if csv_path.is_file():
+                rep = json.loads(bpath.read_text(encoding="utf-8"))
+                reports[bpath.parent.name] = (rep, csv_path.read_bytes())
+
+    if not reports:
+        st.info("Upload `ModelShield_GPU_Results.zip` or place recorded batches under `results/batch/` to inspect aggregate GPU evidence.")
+        return
+
+    choices = sorted(reports.keys(), key=lambda k: reports[k][0]["configuration"].get("selected_count", 0), reverse=True)
+    choice = st.selectbox("Select recorded batch", choices, format_func=lambda k: reports[k][0]["configuration"]["batch_id"], key="rt_batch_sel")
+    rep, csv_bytes = reports[choice]
+    agg = rep["aggregate"]
+    cfg = rep["configuration"]
+    env = rep["environment"]
+    inv = rep["dataset_inventory"]["counts"]
+    att = agg["attacks"]
+    defense = agg["defense"]
+    df = pd.read_csv(io.BytesIO(csv_bytes), encoding="utf-8-sig")
+
+    m1, m2, m3, m4, m5 = st.columns(5)
+    m1.metric("Executed Images", f"{agg['images']['executed_to_verdict']}/{agg['images']['selected']}")
+    m2.metric("Integrity Pass", f"{agg['integrity']['pass_rate'] * 100:.1f}%")
+    m3.metric("FGSM Mean Retention", f"{att['fgsm']['retention_pct']['mean']:.2f}%")
+    m4.metric("PGD Mean Retention", f"{att['pgd']['retention_pct']['mean']:.2f}%")
+    m5.metric("Device", str(env.get("device", "unknown")))
+
+    c1, c2 = st.columns(2)
+    with c1:
+        fig_r = go.Figure()
+        fig_r.add_bar(name="Retained (%)", x=["FGSM", "PGD"], y=[att["fgsm"]["retention_pct"]["mean"], att["pgd"]["retention_pct"]["mean"]], marker_color="#60a5fa")
+        fig_r.add_bar(name="Lost (%)", x=["FGSM", "PGD"], y=[att["fgsm"]["disruption_pct"]["mean"], att["pgd"]["disruption_pct"]["mean"]], marker_color="#f87171")
+        fig_r.update_layout(barmode="stack", title="Recorded Mean Tag Retention vs Loss", template="plotly_dark", paper_bgcolor="#0e1419", plot_bgcolor="#0e1419", height=300)
+        st.plotly_chart(fig_r, use_container_width=True)
+    with c2:
+        fig_d = go.Figure()
+        fig_d.add_bar(name="Undefended", x=["FGSM", "PGD"], y=[att["fgsm"]["retention_pct"]["mean"], att["pgd"]["retention_pct"]["mean"]], marker_color="#7895bf")
+        fig_d.add_bar(name="Quantized", x=["FGSM", "PGD"], y=[defense["defended_fgsm_retention_pct"]["mean"], defense["defended_pgd_retention_pct"]["mean"]], marker_color="#2dd4bf")
+        fig_d.update_layout(barmode="group", title="Recorded Defense Comparison", template="plotly_dark", paper_bgcolor="#0e1419", plot_bgcolor="#0e1419", height=300)
+        st.plotly_chart(fig_d, use_container_width=True)
+
+    st.caption(f"Batch `{cfg['batch_id']}` · Dataset `{cfg.get('dataset_name')}` ({inv.get('valid_images', 0)} valid images) · Generated {rep.get('generated_utc')}. Read-only recorded evidence.")
+    st.dataframe(df.head(50), use_container_width=True, hide_index=True)
+
+
+def render_red_team_mission_lab(embedded: bool = True):
     """Main entrypoint for the Adaptive Red-Team Mission Lab workspace."""
     inject_mission_css()
 
@@ -494,56 +686,50 @@ def render_red_team_mission_lab():
     if "active_path_node" not in st.session_state or not st.session_state.get("active_path_node"):
         st.session_state["active_path_node"] = "DECISION"
 
-    # ------------------ SIDEBAR SCOPE CONTROLS ------------------
-    replay_selected = st.session_state.get("ms_mission_mode") == "📜 Replay Audit"
-    budget_limit, epsilon, pgd_steps, quant_levels = 5, 8 / 255, 10, 16
-    if not replay_selected:
-        with st.sidebar:
-            st.markdown("### ⚙️ Mission Scope & Budget")
-            st.metric("Target Sample Size", "1 Image")
-            budget_limit = st.slider("Operations Budget (Probes)", min_value=3, max_value=8, value=5, step=1, help="Max testing actions permitted.")
-            epsilon = st.slider("L-infinity Epsilon (Budget)", min_value=0.01, max_value=0.10, value=8 / 255, step=0.005, format="%.4f", help="Maximum allowable pixel perturbation.")
-            pgd_steps = st.slider("PGD Ascent Iterations", min_value=5, max_value=25, value=10, step=5, help="Number of projected gradient ascent steps.")
-            quant_levels = st.selectbox("Defense Quantization Bins", options=[8, 16, 32], index=1)
-            st.caption(f"Budget &epsilon; = {epsilon:.4f} corresponds to ~{int(round(epsilon * 255))}/255 max pixel shift.")
-
-    # ------------------ CONCISE MISSION HEADER ------------------
-    mode_col1, mode_col2 = st.columns([3, 1])
+    # ------------------ CONCISE MISSION MODE HEADER ------------------
+    mode_col1, mode_col2 = st.columns([2.2, 1.8])
     with mode_col1:
-        st.markdown(
-            f"""
-            <div class="ms-header-bar">
-                <div>
-                    <div class="ms-header-title">⚔️ ADAPTIVE RED-TEAM MISSION LAB</div>
-                    <div class="ms-header-meta">
-                        Target Asset: <b>RAM++ (Swin-L)</b> &nbsp;|&nbsp;
-                        {("Recorded configuration in sidebar" if replay_selected else f"Threat Envelope: L∞ Norm (ε = {epsilon:.4f}) &nbsp;|&nbsp; Budget: {budget_limit} probes")}
+        if not embedded:
+            st.markdown(
+                """
+                <div class="ms-header-bar">
+                    <div>
+                        <div class="ms-header-title">⚔️ ADAPTIVE RED-TEAM MISSION LAB</div>
+                        <div class="ms-header-meta">Target Asset: <b>RAM++ (Swin-L)</b> &nbsp;|&nbsp; L∞ Adaptive Tag-Suppression Investigation</div>
                     </div>
                 </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+                """,
+                unsafe_allow_html=True,
+            )
     with mode_col2:
         mission_mode = st.radio(
             "Mode",
-            ["🚀 Active Mission", "📜 Replay Audit"],
+            ["🚀 Active Mission", "📜 Replay Audit", "📊 Batch Analytics"],
             horizontal=True,
-            label_visibility="collapsed", key="ms_mission_mode",
+            label_visibility="collapsed",
+            key="ms_mission_mode",
         )
 
+    if mission_mode == "📊 Batch Analytics":
+        _render_batch_evidence_analytics()
+        return
+
+    replay_selected = mission_mode == "📜 Replay Audit"
+    budget_limit, epsilon, pgd_steps, quant_levels = 5, 8 / 255, 10, 16
+    run_btn = False
+
     # ------------------ REPLAY MODE SELECTION ------------------
-    if mission_mode == "📜 Replay Audit":
+    if replay_selected:
         persisted_runs = [r for r in load_persisted_runs() if "RAM++" in str(r.get("model_name", ""))]
         if not persisted_runs:
             st.info("No persisted mission runs found in `results/runs/`. Execute an active mission first.")
             return
 
         run_options = {
-            f"{r.get('run_id')} · Recorded audit": r
+            f"{r.get('run_id')} · {r.get('dataset_name', 'Recorded audit')}": r
             for r in persisted_runs
         }
-        selected_run_label = st.selectbox("Select Mission Run to Replay & Audit:", list(run_options.keys()))
+        selected_run_label = st.selectbox("Select Mission Run to Replay & Audit:", list(run_options.keys()), key="rt_replay_select")
         run_data = run_options[selected_run_label]
         is_replay = True
         if "worst_tag_preservation_rate" not in (run_data.get("final_assessment") or {}):
@@ -552,32 +738,36 @@ def render_red_team_mission_lab():
                 "not ground-truth accuracy or image-level attack success; unrun results may be placeholders. "
                 "Re-run for corrected provenance."
             )
-        with st.sidebar:
-            st.markdown("### Recorded investigation")
-            st.caption(str(run_data.get("run_id", "Unknown run")))
-            st.write(str(run_data.get("dataset_name", "Unknown image")))
-            sample = next(iter(run_data.get("detailed_samples") or []), {})
-            uri = sample.get("clean_img_b64", "")
-            if isinstance(uri, str) and uri.startswith("data:image/png;base64,"):
-                try:
-                    import base64
-                    st.image(base64.b64decode(uri.split(",", 1)[1], validate=True), caption="Saved audit preview", use_container_width=True)
-                except Exception:
-                    st.caption("Saved preview unavailable.")
-            st.markdown("**Recorded configuration**")
-            for key, label in [("max_budget", "Probe budget"), ("epsilon", "Pixel budget"), ("pgd_steps", "Recorded iterations"), ("quantization_levels", "Quantization levels")]:
-                value = (run_data.get("config") or {}).get(key)
-                st.write(f"{label}: {value:.4f}" if isinstance(value, float) else f"{label}: {value if value is not None else 'Not recorded'}")
-            tags = (run_data.get("sample_inspection") or {}).get("baseline_tags") or []
-            if tags:
-                st.caption("Recorded baseline tags")
-                st.write(", ".join(map(str, tags)))
+        with st.expander("Recorded investigation preview & parameters", expanded=False):
+            r_c1, r_c2 = st.columns([1, 2])
+            with r_c1:
+                sample = next(iter(run_data.get("detailed_samples") or []), {})
+                uri = sample.get("clean_img_b64", "")
+                if isinstance(uri, str) and uri.startswith("data:image/png;base64,"):
+                    try:
+                        st.image(base64.b64decode(uri.split(",", 1)[1], validate=True), caption="Saved audit preview", use_container_width=True)
+                    except Exception:
+                        st.caption("Saved preview unavailable.")
+            with r_c2:
+                st.write(f"**Run ID:** `{run_data.get('run_id', 'Unknown')}` · **Input:** {run_data.get('dataset_name', 'Unknown')}")
+                for key, label in [("max_budget", "Probe budget"), ("epsilon", "Pixel budget"), ("pgd_steps", "Recorded iterations"), ("quantization_levels", "Quantization levels")]:
+                    value = (run_data.get("config") or {}).get(key)
+                    st.write(f"- {label}: `{value:.4f}`" if isinstance(value, float) else f"- {label}: `{value if value is not None else 'Not recorded'}`")
+                tags = (run_data.get("sample_inspection") or {}).get("baseline_tags") or []
+                if tags:
+                    st.write("**Recorded baseline tags:** " + ", ".join(map(str, tags)))
     else:
         is_replay = False
-        # Launch Mission Action
-        launch_col, _ = st.columns([2, 5])
-        with launch_col:
-            run_btn = st.button("🚀 Launch Red-Team Mission", type="primary", use_container_width=True)
+        if not embedded:
+            with st.sidebar:
+                st.markdown("### ⚙️ Mission Scope & Budget")
+                budget_limit = st.slider("Operations Budget (Probes)", min_value=3, max_value=8, value=5, step=1)
+                epsilon = st.slider("L-infinity Epsilon (Budget)", min_value=0.01, max_value=0.10, value=8 / 255, step=0.005, format="%.4f")
+                pgd_steps = st.slider("PGD Ascent Iterations", min_value=5, max_value=25, value=10, step=5)
+                quant_levels = st.selectbox("Defense Quantization Bins", options=[8, 16, 32], index=1)
+            run_btn = st.button("🚀 Launch Red-Team Mission", type="primary")
+        else:
+            budget_limit, epsilon, pgd_steps, quant_levels, run_btn = _render_inline_investigation_setup()
 
         if run_btn:
             inv = st.session_state.get("investigation", {})
@@ -645,11 +835,20 @@ def render_red_team_mission_lab():
                     f"**Mission Status:** `{'EXECUTION ABORTED' if assessment.overall_status == 'INTEGRITY_FAILED' else 'EXECUTION COMPLETE'}`"
                 )
 
+                model_meta = orchestrator._resolve_model_provenance() if hasattr(orchestrator, "_resolve_model_provenance") else {}
                 st.session_state["current_mission_run"] = {
                     "run_id": orchestrator.run_id,
                     "model_name": orchestrator.model_name,
                     "dataset_name": orchestrator.dataset_name,
                     "ram_mode": orchestrator.ram_mode,
+                    "checkpoint_sha256": model_meta.get("checkpoint_sha256"),
+                    "model_metadata": model_meta,
+                    "execution_integrity_passed": bool(
+                        orchestrator.preflight_result
+                        and orchestrator.preflight_result.passed
+                        and not orchestrator.anomalies_detected
+                        and assessment.overall_status != "INTEGRITY_FAILED"
+                    ),
                     "config": {
                         "epsilon": epsilon,
                         "pgd_steps": pgd_steps,
@@ -689,7 +888,7 @@ def render_red_team_mission_lab():
                 <span style="font-size: 2rem;">🎯</span>
                 <h4 style="color: #f0f6fc; margin-top: 6px; margin-bottom: 4px;">Awaiting Red-Team Mission Deployment</h4>
                 <p style="color: #8b949e; max-width: 520px; margin: 0 auto; font-size: 0.88rem;">
-                    Configure parameters in the left sidebar and click <b>Launch Red-Team Mission</b>.
+                    Upload an investigation image, configure Mission Scope above, and click <b>Launch Red-Team Mission</b>.
                     The autonomous orchestrator will execute preflight checks, measure baseline tag predictions,
                     probe first-order gradients, and adaptively escalate based on empirical evidence.
                 </p>
@@ -1172,14 +1371,32 @@ def render_red_team_mission_lab():
             unsafe_allow_html=True,
         )
 
-        # JSON Report Download
+        # JSON Report Download & Blue Team Security Passport Binding
         rep_json = json.dumps(run_data, indent=2)
-        st.download_button(
-            label="📥 Export Mission Audit Report (JSON)",
-            data=rep_json,
-            file_name=f"modelshield_mission_{run_data.get('run_id')}.json",
-            mime="application/json",
-        )
+        dl_col, bt_col = st.columns(2)
+        with dl_col:
+            st.download_button(
+                label="📥 Export Mission Audit Report (JSON)",
+                data=rep_json,
+                file_name=f"modelshield_mission_{run_data.get('run_id')}.json",
+                mime="application/json",
+            )
+        with bt_col:
+            try:
+                from blue_team.enforcement import get_gateway
+
+                gw = get_gateway()
+                reg_models = gw.store.list_models()
+                if reg_models:
+                    target_opts = {f"{m.name} v{m.version} ({m.model_id})": m.model_id for m in reg_models}
+                    chosen_bt = st.selectbox("Target Passport Model", list(target_opts.keys()), key=f"rt_bt_bind_{run_data.get('run_id')}")
+                    if st.button("🔗 Bind Run Evidence to Security Passport", key=f"rt_bt_btn_{run_data.get('run_id')}"):
+                        bound = gw.bind_red_team_run(target_opts[chosen_bt], run_data, actor="red_team_orchestrator_ui")
+                        st.success(f"Bound Red-Team evidence `{bound.evidence_id}` (status: **{bound.status}**): {bound.summary}")
+                else:
+                    st.caption("No model registered in Security Passport yet. Register RAM++ in Security Passport & Gateway to bind this run.")
+            except Exception as exc:
+                st.caption(f"Security Passport binding unavailable: {exc}")
 
         with st.expander("Inspect Raw Terminal Audit Log"):
             terminal_lines = []

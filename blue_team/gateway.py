@@ -707,8 +707,20 @@ class AdmissionGateway:
                 tid = str(m.get("technique_id") or "")
                 if tid:
                     atlas_map.setdefault(tid, m)
-            if latest_rt.status == "FAIL":
+            rt_fresh, rt_age_msg = self._is_evidence_fresh(latest_rt, policy.max_evidence_age_hours)
+            if not rt_fresh:
+                if policy.require_red_team_evidence:
+                    rt_gm_fail.append(f"Red-Team evidence is stale: {rt_age_msg}")
+                else:
+                    rt_gm_warn.append(f"Optional Red-Team evidence is stale: {rt_age_msg}")
+                    warnings.append(f"Red-Team evidence is stale: {rt_age_msg}")
+            elif latest_rt.status == "FAIL":
                 rt_gm_fail.append(f"Red-Team mission failed: {latest_rt.summary}")
+            elif latest_rt.status in ("INCONCLUSIVE", "NOT_RUN"):
+                if policy.require_red_team_evidence:
+                    rt_gm_fail.append(f"Red-Team evidence is {latest_rt.status}; cannot satisfy required policy.")
+                else:
+                    rt_gm_warn.append(f"Red-Team evidence is {latest_rt.status}.")
             else:
                 loss_rate = latest_rt.metrics.get("max_tag_loss_rate")
                 if loss_rate is not None and float(loss_rate) > policy.max_red_team_tag_loss_rate:
@@ -717,8 +729,16 @@ class AdmissionGateway:
                     )
                 else:
                     rt_gm_notes.append(f"Red-Team={latest_rt.status}")
+                    if latest_rt.status == "WARN":
+                        rt_gm_warn.append(f"Red-Team warning: {latest_rt.summary}")
+                        warnings.append(f"Red-Team warning: {latest_rt.summary}")
         elif policy.require_red_team_evidence:
             rt_gm_fail.append("Policy requires Adaptive Red-Team Orchestrator evidence.")
+        else:
+            # Surface un-matched (e.g. hash-mismatched / missing-hash) Red-Team evidence if present
+            unmatched_rt = [e for e in all_ev if e.source_module == "red_team_orchestrator"]
+            if unmatched_rt and unmatched_rt[0].status == "FAIL":
+                rt_gm_fail.append(f"Red-Team evidence failed integrity/hash verification: {unmatched_rt[0].summary}")
 
         if gm_ev:
             latest_gm = gm_ev[0]
@@ -759,11 +779,16 @@ class AdmissionGateway:
             )
         else:
             detail_msg = ", ".join(rt_gm_notes) if rt_gm_notes else "Optional checks clear (not required by active policy)."
+            stg_status = (
+                CheckStatus.WARN.value
+                if (rt_gm_notes and rt_gm_warn)
+                else (CheckStatus.PASS.value if rt_gm_notes else CheckStatus.NOT_RUN.value)
+            )
             stages.append(
                 PipelineCheckpoint(
                     stage_id="red_team_and_masking",
                     label="Red-Team & Masking Checks",
-                    status=CheckStatus.PASS.value if rt_gm_notes else CheckStatus.NOT_RUN.value,
+                    status=stg_status,
                     detail=detail_msg,
                     atlas_techniques=list(atlas_map.keys()),
                 )

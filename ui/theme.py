@@ -148,6 +148,17 @@ FEATURES: Dict[str, Dict[str, object]] = {
             ("Output", "Technical debrief"),
         ],
     },
+    "Adaptive Red-Team Orchestrator": {
+        "code": "RED", "icon": "⚑", "accent": P["red"], "kicker": "Adaptive Red Team",
+        "path": ["image", "preflight", "fgsm", "pgd", "defense", "debrief"],
+        "chips": ["RAM++ Swin-L", "replayable", "copilot"],
+        "context": [
+            ("Target", "RAM++ · Swin-L"),
+            ("Attack", "Adaptive FGSM / PGD"),
+            ("Evidence", "Replay + Batch GPU"),
+            ("Output", "Passport-bindable audit"),
+        ],
+    },
     "ResNet-50 Diagnostics": {
         "code": "R50", "icon": "⌁", "accent": P["cyan"], "kicker": "Diagnostics",
         "path": ["photos", "resnet-50", "attacks", "masking signals"],

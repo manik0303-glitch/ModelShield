@@ -638,8 +638,9 @@ def render_evidence_network(
     key_prefix: str = "ev_net",
 ) -> None:
     """Interactive node-based Security Evidence Network connecting the model to all security modules."""
+    model_all = [e for e in evidence_list if e.model_id == model.model_id]
     matching = [
-        e for e in evidence_list
+        e for e in model_all
         if e.checkpoint_sha256.lower() == model.sha256.lower() and e.model_version == model.version
     ]
     now = datetime.now(timezone.utc)
@@ -647,6 +648,12 @@ def render_evidence_network(
     def _classify_module(mod_names: Tuple[str, ...], required: bool, label: str, desc: str) -> Dict[str, Any]:
         recs = [e for e in matching if e.source_module in mod_names]
         if not recs:
+            unmatched = [e for e in model_all if e.source_module in mod_names]
+            if unmatched:
+                rec = unmatched[0]
+                if not rec.checkpoint_sha256:
+                    return {"label": label, "state": "INCONCLUSIVE", "color": P["amber"], "summary": rec.summary, "record": rec, "desc": desc}
+                return {"label": label, "state": "HASH_MISMATCH", "color": P["red"], "summary": rec.summary, "record": rec, "desc": desc}
             return {
                 "label": label,
                 "state": "MISSING" if required else "OPTIONAL",
@@ -665,6 +672,8 @@ def render_evidence_network(
             return {"label": label, "state": "VERIFIED", "color": P["green"], "summary": rec.summary, "record": rec, "desc": desc}
         if st_u == "WARN":
             return {"label": label, "state": "WARNING", "color": P["amber"], "summary": rec.summary, "record": rec, "desc": desc}
+        if st_u == "INCONCLUSIVE":
+            return {"label": label, "state": "INCONCLUSIVE", "color": P["amber"], "summary": rec.summary, "record": rec, "desc": desc}
         if st_u == "NOT_RUN":
             return {"label": label, "state": "OPTIONAL", "color": P["muted"], "summary": rec.summary, "record": rec, "desc": desc}
         return {"label": label, "state": "FAILED", "color": P["red"], "summary": rec.summary, "record": rec, "desc": desc}
