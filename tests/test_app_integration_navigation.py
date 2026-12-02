@@ -127,7 +127,7 @@ def test_integrated_workspace_can_open_without_loading_a_model(workspace, headin
     app.sidebar.radio[0].set_value(workspace).run(timeout=60)
 
     assert not app.exception
-    assert any(f">{heading}</h1>" in item.value for item in app.markdown)
+    assert any(f">{heading}</h1>" in block.value for block in app.markdown)
 
 
 @pytest.mark.parametrize(
@@ -198,7 +198,7 @@ def test_cifar_snapshot_remains_available_after_navigation():
     assert not app.exception
     assert any("different settings" in item.value for item in app.info)
     assert not any(metric.label == "Clean accuracy" for metric in app.metric)
-    next(box for box in app.selectbox if box.label == "Number of test images").set_value(8).run(timeout=60)
+    app.selectbox[0].set_value(8).run(timeout=60)
     app.slider(key="dataset_epsilon_slider").set_value(4).run(timeout=60)
     app.slider(key="dataset_pgd_steps_slider").set_value(3).run(timeout=60)
     app.button(key="btn_save_cifar_baseline").click().run(timeout=60)
@@ -270,6 +270,34 @@ def test_simulation_displays_provenance_and_invalidates_changed_settings(simulat
     assert any("randomly initialized mock" in item.value for item in app.warning)
     assert any("input:" in item.value and "quantization:" in item.value for item in app.caption)
     assert app.session_state["ram_sim_out"]
+    assert any(item.value == "Live experiment checks" for item in app.subheader)
+    assert any("Standard PGD bounds" in item.value for item in app.markdown)
+    assert any("BPDA PGD bounds" in item.value for item in app.markdown)
+    assert len(app.session_state["ram_sim_out"]["proof_cards"]) == 6
+    assert app.session_state["sim_attack_replay"]
+    assert any("No perturbation measured" in item.value for item in app.info)
+    assert any("Heatmap scale: 0 to epsilon" in item.value for item in app.caption)
+    import json
+    chart_elements = app.get("plotly_chart")
+    gradient = json.loads(chart_elements[0].proto.spec)
+    deviation = json.loads(chart_elements[1].proto.spec)
+    replay = app.session_state["sim_attack_replay"]
+    assert gradient["data"][0]["y"] == [
+        frame["gradient_norms"][0] if frame["gradient_norms"] is not None else None
+        for frame in replay["pgd"]
+    ]
+    assert deviation["data"][1]["y"] == pytest.approx([
+        float((frame["images"][0] - app.session_state["sim_raw_images"][0]).abs().max())
+        for frame in replay["bpda"]
+    ])
+    app.slider(key="sim_replay_step").set_value(1).run(timeout=60)
+    assert not app.exception
+    assert any("Recorded step 1" in item.value for item in app.markdown)
+    assert any("No perturbation measured" in item.value for item in app.info)
+    app.button(key="sim_replay_play").click().run(timeout=60)
+    assert not app.exception
+    assert any("Recorded step 2" in item.value for item in app.markdown)
+    assert app.slider(key="sim_replay_step").value == 2
 
     result = app.session_state["ram_sim_out"]
     for attack in result["measurements"]["attacks"].values():
@@ -280,12 +308,31 @@ def test_simulation_displays_provenance_and_invalidates_changed_settings(simulat
     app.session_state["ram_sim_out"] = result
     app.run(timeout=60)
     assert not app.exception
+    assert any("Standard PGD bounds" in item.value for item in app.markdown)
     assert all(metric.value == "Not available" for metric in app.metric[:3])
     assert any("comparison is unavailable" in item.value for item in app.info)
 
     app.sidebar.radio[1].set_value("Full RAM++ Swin-Large Backbone (3.0 GB)").run(timeout=60)
     assert not app.exception
     assert "ram_sim_out" not in app.session_state
+
+
+def test_simulation_displays_failed_and_inconclusive_checks(simulation_demo_images):
+    with patch(
+        "evaluation.masking_simulation._smoke_check_pipeline",
+        return_value={"passed": False, "errors": ["Test pipeline failure"]},
+    ):
+        app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+        app.sidebar.radio[0].set_value("Gradient Masking Lab").run(timeout=60)
+        app.sidebar.radio[1].set_value("Fast Diagnostic Simulation (Offline Mock)").run(timeout=60)
+        app.button[0].click().run(timeout=120)
+
+    assert not app.exception
+    result = app.session_state["ram_sim_out"]
+    assert result["proof_cards"][0]["status"] == "FAIL"
+    assert all(card["status"] == "INCONCLUSIVE" for card in result["proof_cards"][1:])
+    assert any("Test pipeline failure" in item.value for item in app.caption)
+    assert any("INCONCLUSIVE" in item.value for item in app.markdown)
 
 
 def test_simulation_without_images_does_not_load_model_or_generate_noise(tmp_path):
