@@ -1270,7 +1270,7 @@ def _render_ram_regression_gate(device: torch.device):
         if dataset_source == "Upload Custom Image Archive (.zip)":
             custom_zip_file = st.file_uploader("Upload Image ZIP archive", type=["zip"], key="ram_live_zip_upload")
         elif dataset_source == "Custom Local Directory":
-            custom_dir_path = st.text_input("Directory path containing images", value=r"ram-plus\upstream\images", key="ram_live_dir_input")
+            custom_dir_path = st.text_input("Directory path containing images", value=str(get_ram_plus_paths()["ram_root"] / "upstream" / "images"), key="ram_live_dir_input")
             st.caption("Images are selected alphabetically; choose a representative photo directory for meaningful results.")
         else:
             st.caption("This optional image source requires a verified CIFAR-10 batch; the evaluated model remains RAM++.")

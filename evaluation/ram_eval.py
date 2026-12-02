@@ -365,7 +365,8 @@ def load_dataset_images(
     effective_dir = directory if directory is not None else dir_path
     effective_zip = zip_file_or_bytes if zip_file_or_bytes is not None else uploaded_zip
     if source == "directory" and effective_dir is None and effective_zip is None:
-        effective_dir = DEFAULT_RAM_IMAGE_DIR
+        from config import get_ram_plus_paths
+        effective_dir = get_ram_plus_paths()["ram_root"] / "upstream" / "images"
 
     # If an already-loaded list of (name, image) tuples was passed
     if isinstance(effective_dir, list):
