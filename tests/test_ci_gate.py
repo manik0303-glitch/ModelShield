@@ -345,3 +345,19 @@ def test_snapshot_fixtures_cover_pass_warn_and_fail():
         )
         result = evaluate_regression_gate(baseline, candidate, RegressionThresholds())
         assert result.verdict is expected
+
+
+def test_latency_tolerance_scales_with_baseline():
+    from evaluation.regression_gate import RegressionThresholds, compute_metric_deltas
+
+    thresholds = RegressionThresholds()
+    deltas, failures, _, _ = compute_metric_deltas(
+        {"mean_latency_ms": 3000.0}, {"mean_latency_ms": 3200.0}, thresholds
+    )
+    assert not failures
+    assert deltas["mean_latency_ms"].status.value == "OK"
+
+    _, failures, _, _ = compute_metric_deltas(
+        {"mean_latency_ms": 3000.0}, {"mean_latency_ms": 4000.0}, thresholds
+    )
+    assert failures

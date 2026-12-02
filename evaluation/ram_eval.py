@@ -519,15 +519,16 @@ def evaluate_ram_model_live(
 
     # 0. Warm-up passes to prime GPU kernels and avoid timing outliers on CUDA
     is_mock_inference = hasattr(inference, "inference_ram") and hasattr(inference.inference_ram, "assert_called")
-    if target_device.type == "cuda" and not is_mock_inference:
+    if not is_mock_inference:
         with torch.no_grad():
             dummy_tensor = imagenet_norm(torch.zeros((1, 3, 384, 384))).to(target_device)
-            for _ in range(2):
+            for _ in range(2 if target_device.type == "cuda" else 1):
                 try:
                     _ = inference.inference_ram(dummy_tensor, model)
                 except Exception:
                     pass
-            torch.cuda.synchronize(target_device)
+            if target_device.type == "cuda":
+                torch.cuda.synchronize(target_device)
 
     effective_reps = 1 if is_mock_inference or target_device.type == "cpu" else max(1, num_latency_repetitions)
 

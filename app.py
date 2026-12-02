@@ -1468,7 +1468,15 @@ def _render_ram_regression_gate(device: torch.device):
             except Exception as exc:
                 status_text.empty()
                 progress_bar.empty()
-                st.error(f"Live RAM++ evaluation failed: {exc}")
+                from blue_team.gateway import AdmissionDeniedError
+                if isinstance(exc, AdmissionDeniedError):
+                    st.error(f"Admission Gateway blocked this evaluation: {exc}")
+                    st.info(
+                        "Open Blue Team → Security Passport & Gateway and issue an active passport "
+                        "for this checkpoint (or recover it if quarantined), then run the gate again."
+                    )
+                else:
+                    st.error(f"Live RAM++ evaluation failed: {exc}")
 
     # =========================================================================
     # TAB 2: MANUAL SNAPSHOT COMPARISON & JSON UPLOAD

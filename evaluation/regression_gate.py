@@ -811,6 +811,10 @@ def compute_metric_deltas(
         delta = c_val - b_val
         direction = SUPPORTED_METRICS[key]
         warn_th, max_th = threshold_map.get(key, (1.0, 3.0))
+        if key == "mean_latency_ms":
+            # Wall-clock latency is noisy; scale tolerances with the baseline so slow CPU runs don't false-fail.
+            warn_th = max(warn_th, 0.10 * b_val)
+            max_th = max(max_th, 0.25 * b_val)
         unit = "ms" if "latency" in key else (" tags" if "tags" in key and "rate" not in key else "%")
 
         if direction == MetricDirection.HIGHER_IS_BETTER:
