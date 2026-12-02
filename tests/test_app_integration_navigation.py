@@ -56,6 +56,35 @@ def test_dashboard_exposes_ram_and_cifar_workspaces():
     assert "Dataset Tagging Robustness" not in blue_workspaces
 
 
+def test_ram_image_tagging_hides_chinese_tags(monkeypatch, tmp_path):
+    import sys
+    import types
+
+    from PIL import Image
+
+    image_path = tmp_path / "image.png"
+    Image.new("RGB", (4, 4)).save(image_path)
+    monkeypatch.setattr("streamlit.file_uploader", lambda *args, **kwargs: str(image_path))
+    monkeypatch.setattr("blue_team.enforcement.enforce_checkpoint_admission", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        "model.ram_loader.load_ram_model",
+        lambda: (object(), lambda image: torch.zeros(3, 4, 4), torch.device("cpu")),
+    )
+    inference = types.ModuleType("ram.inference")
+    inference.inference_ram = lambda tensor, model: ("cat, dog", "猫, 狗")
+    ram = types.ModuleType("ram")
+    ram.inference = inference
+    monkeypatch.setitem(sys.modules, "ram", ram)
+    monkeypatch.setitem(sys.modules, "ram.inference", inference)
+
+    app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+    app.button(key="rampp_generate").click().run(timeout=60)
+
+    assert not app.exception
+    assert not any("Chinese" in item.label or "中文" in item.label for item in app.expander)
+    assert not any("猫" in item.value or "狗" in item.value for item in app.markdown)
+
+
 @pytest.mark.parametrize(
     ("attack_type", "changed"),
     [("FGSM", True), ("PGD", False)],

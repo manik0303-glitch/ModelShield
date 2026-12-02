@@ -2884,14 +2884,11 @@ elif page == "RAM++ Image Tagging":
                 with st.spinner("Loading RAM++ and generating tags..."):
                     model, preprocess, device = load_ram_model()
                     tensor = preprocess(image).unsqueeze(0).to(device)
-                    tags_en, tags_cn = inference.inference_ram(tensor, model)
+                    tags_en, _ = inference.inference_ram(tensor, model)
 
                 st.success(f"Tagging complete (device: {device})")
                 st.subheader("Detected Tags")
                 st.write(tags_en)
-
-                with st.expander("Chinese tags"):
-                    st.write(tags_cn)
 
             except Exception as e:
                 st.error(f"RAM++ could not process this image: {e}")
