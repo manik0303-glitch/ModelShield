@@ -20,23 +20,8 @@ DEFAULT_RAM_CHECKPOINT = get_ram_plus_paths()["ram_root"] / "pretrained" / "ram_
 
 
 @st.cache_resource
-def load_ram_model(checkpoint_path: str | Path | None = None):
-    """
-    Loads and caches the official pretrained RAM++ model.
-    Detects CUDA and falls back to CPU on out-of-memory errors.
-    """
-    if checkpoint_path is None:
-        if ram is None:
-            raise ImportError("RAM++ package is not installed.")
-        model, device = get_ram_model()
-        return model, ram.get_transform(image_size=384), device
-
-    ckpt = Path(checkpoint_path)
-    if ram_plus is None:
-        raise ImportError("RAM++ package is not installed. Please activate .venv-ram311 to run RAM++.")
-    if not ckpt.is_file():
-        raise FileNotFoundError(f"RAM++ checkpoint missing: {ckpt}")
-
+def _load_ram_model_cached(checkpoint_str: str):
+    ckpt = Path(checkpoint_str)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     model = None
@@ -65,14 +50,75 @@ def load_ram_model(checkpoint_path: str | Path | None = None):
     return model, ram.get_transform(image_size=384), device
 
 
+def load_ram_model(checkpoint_path: str | Path | None = None):
+    """
+    Enforces Admission Gateway checks on EVERY call (including cache hits),
+    then returns the cached official pretrained RAM++ model.
+    """
+    from blue_team.enforcement import enforce_checkpoint_admission
+
+    if checkpoint_path is None:
+        enforce_checkpoint_admission(
+            get_ram_plus_paths()["checkpoint_path"],
+            operation="load_ram_model_default",
+        )
+        if ram is None:
+            raise ImportError("RAM++ package is not installed.")
+        model, device = get_ram_model()
+        return model, ram.get_transform(image_size=384), device
+
+    ckpt = Path(checkpoint_path)
+    enforce_checkpoint_admission(ckpt, operation="load_ram_model")
+    if ram_plus is None:
+        raise ImportError("RAM++ package is not installed. Please activate .venv-ram311 to run RAM++.")
+    if not ckpt.is_file():
+        raise FileNotFoundError(f"RAM++ checkpoint missing: {ckpt}")
+    return _load_ram_model_cached(str(ckpt.resolve()))
+
+
+load_ram_model.clear = _load_ram_model_cached.clear
+
+
 @st.cache_resource
+def _load_ram_original_model_cached(checkpoint_str: str):
+    ckpt = Path(checkpoint_str)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    model = None
+    try:
+        model = ram_original(
+            pretrained=str(ckpt),
+            vit="swin_l",
+            image_size=384,
+            stage="eval",
+        )
+        model = model.to(device).eval()
+    except torch.cuda.OutOfMemoryError:
+        if device.type != "cuda":
+            raise
+        del model
+        torch.cuda.empty_cache()
+        device = torch.device("cpu")
+        model = ram_original(
+            pretrained=str(ckpt),
+            vit="swin_l",
+            image_size=384,
+            stage="eval",
+        )
+        model = model.to(device).eval()
+
+    return model, ram.get_transform(image_size=384), device
+
+
 def load_ram_original_model(checkpoint_path: str | Path | None = None):
     """
-    Loads and caches the official pretrained original RAM (Recognize Anything Model)
-    using ``ram.models.ram()`` with Swin-Large backbone.
-    Detects CUDA and falls back to CPU on out-of-memory errors.
+    Enforces Admission Gateway checks on EVERY call (including cache hits),
+    then loads and caches original RAM (Recognize Anything Model).
     """
+    from blue_team.enforcement import enforce_checkpoint_admission
+
     ckpt = Path(checkpoint_path) if checkpoint_path else DEFAULT_RAM_CHECKPOINT
+    enforce_checkpoint_admission(ckpt, operation="load_ram_original_model")
     if not ckpt.is_file():
         raise FileNotFoundError(
             f"Original RAM checkpoint missing: {ckpt}. "
@@ -80,33 +126,10 @@ def load_ram_original_model(checkpoint_path: str | Path | None = None):
         )
     if ram_original is None:
         raise ImportError("RAM package is not installed. Please activate .venv-ram311 to run RAM.")
+    return _load_ram_original_model_cached(str(ckpt.resolve()))
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    model = None
-    try:
-        model = ram_original(
-            pretrained=str(ckpt),
-            vit="swin_l",
-            image_size=384,
-            stage="eval",
-        )
-        model = model.to(device).eval()
-    except torch.cuda.OutOfMemoryError:
-        if device.type != "cuda":
-            raise
-        del model
-        torch.cuda.empty_cache()
-        device = torch.device("cpu")
-        model = ram_original(
-            pretrained=str(ckpt),
-            vit="swin_l",
-            image_size=384,
-            stage="eval",
-        )
-        model = model.to(device).eval()
-
-    return model, ram.get_transform(image_size=384), device
+load_ram_original_model.clear = _load_ram_original_model_cached.clear
 
 
 def validate_ram_state_dict(state_dict: dict) -> Tuple[bool, str]:
@@ -158,6 +181,8 @@ def load_ram_candidate_model(
         p = Path(checkpoint_source)
         if not p.is_file():
             raise FileNotFoundError(f"Candidate checkpoint not found at: {p}")
+        from blue_team.enforcement import enforce_checkpoint_admission
+        enforce_checkpoint_admission(p, operation="load_ram_candidate_model")
         raw = torch.load(str(p), map_location="cpu", weights_only=True)
     elif hasattr(checkpoint_source, "getvalue"):
         raw = torch.load(io.BytesIO(checkpoint_source.getvalue()), map_location="cpu", weights_only=True)

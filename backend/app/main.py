@@ -1,6 +1,8 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from backend.app.api.gateway import router as blue_team_gateway_router
+
 app = FastAPI(
     title="ModelShield API",
     description="Security, Guardrails, and Monitoring for AI/ML Inference Pipelines",
@@ -14,6 +16,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+if blue_team_gateway_router is not None:
+    app.include_router(blue_team_gateway_router)
 
 
 @app.get("/")
