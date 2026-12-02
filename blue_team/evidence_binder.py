@@ -330,27 +330,47 @@ def bind_red_team_run_evidence(
     """Bind an Adaptive Red-Team Orchestrator mission run JSON to a registered model."""
     assessment = dict(run_payload.get("final_assessment") or {})
     meta = dict(run_payload.get("model_metadata") or {})
+    preflight = dict(run_payload.get("preflight_result") or {})
+    preflight_meta = dict(
+        ((preflight.get("checks") or {}).get("model_provenance") or {}).get("metadata") or {}
+    )
+    anomalies = list(run_payload.get("anomalies_detected") or [])
     ev_sha = str(
         checkpoint_sha256_override
         or run_payload.get("checkpoint_sha256")
         or meta.get("checkpoint_sha256")
+        or preflight_meta.get("checkpoint_sha256")
         or ""
     ).strip().lower()
 
     overall_status = str(assessment.get("overall_status") or "INCONCLUSIVE").upper()
-    if not ev_sha:
+    exec_integrity = run_payload.get("execution_integrity_passed")
+    if exec_integrity is None:
+        exec_integrity = bool(
+            preflight.get("passed", True)
+            and not anomalies
+            and overall_status != "INTEGRITY_FAILED"
+        )
+
+    if overall_status == "INTEGRITY_FAILED" or not exec_integrity:
+        status = CheckStatus.FAIL.value
+        summary = str(
+            assessment.get("overall_summary")
+            or "Red-team execution integrity check failed or anomalies were recorded."
+        )
+    elif not ev_sha:
         status = "INCONCLUSIVE"
-        summary = "Red-team run lacks checkpoint_sha256 provenance; requires explicit binding confirmation."
+        summary = "Red-team run lacks checkpoint_sha256 provenance; cannot bind to checkpoint hash."
     elif ev_sha != model.sha256.lower():
         status = CheckStatus.FAIL.value
         summary = f"Red-team run SHA-256 ({ev_sha[:12]}) does not match model SHA-256 ({model.sha256[:12]})."
-    elif overall_status in ("SECURE_UNDER_SCOPE",):
+    elif overall_status == "SECURE_UNDER_SCOPE":
         status = CheckStatus.PASS.value
         summary = str(assessment.get("overall_summary") or "Red-team mission completed: SECURE_UNDER_SCOPE.")
-    elif overall_status in ("MODERATE_VULNERABILITY",):
+    elif overall_status == "MODERATE_VULNERABILITY":
         status = CheckStatus.WARN.value
         summary = str(assessment.get("overall_summary") or "Red-team mission observed moderate vulnerability.")
-    elif overall_status in ("CRITICAL_VULNERABILITY", "INTEGRITY_FAILED"):
+    elif overall_status == "CRITICAL_VULNERABILITY":
         status = CheckStatus.FAIL.value
         summary = str(assessment.get("overall_summary") or f"Red-team mission reported {overall_status}.")
     else:
@@ -358,43 +378,51 @@ def bind_red_team_run_evidence(
         summary = str(assessment.get("overall_summary") or f"Red-team mission status: {overall_status}.")
 
     tested_attacks = [str(a).upper() for a in assessment.get("tested_attacks", []) or []]
+    atlas_status = "PASS" if status == "PASS" else ("WARN" if status == "WARN" else ("FAIL" if status == "FAIL" else "NOT_RUN"))
     atlas = []
     if "FGSM" in tested_attacks:
-        entry = _atlas_entry_from_key("fgsm_tag_suppression", status=status)
+        entry = _atlas_entry_from_key("fgsm_tag_suppression", status=atlas_status)
         if entry:
             atlas.append(entry)
     if "PGD" in tested_attacks:
-        entry = _atlas_entry_from_key("pgd_tag_suppression", status=status)
+        entry = _atlas_entry_from_key("pgd_tag_suppression", status=atlas_status)
         if entry:
             atlas.append(entry)
     if tested_attacks:
-        entry = _atlas_entry_from_key("evasion_goal", status=status)
+        entry = _atlas_entry_from_key("evasion_goal", status=atlas_status)
         if entry:
             atlas.append(entry)
+
+    ram_mode = bool(run_payload.get("ram_mode", False))
+    legacy_schema = ram_mode and "worst_tag_preservation_rate" not in assessment
+    worst_pres = assessment.get("worst_tag_preservation_rate", assessment.get("worst_adversarial_accuracy"))
+    max_loss = assessment.get("max_tag_loss_rate", assessment.get("max_attack_success_rate"))
 
     return SecurityEvidenceRecord(
         evidence_id=f"ev-redteam-{uuid.uuid4().hex[:10]}",
         model_id=model.model_id,
         model_version=model.version,
-        checkpoint_sha256=ev_sha or model.sha256,
+        checkpoint_sha256=ev_sha,
         source_module="red_team_orchestrator",
         status=status,
         summary=summary,
         metrics={
             "run_id": run_payload.get("run_id"),
             "overall_status": overall_status,
-            "worst_tag_preservation_rate": assessment.get("worst_tag_preservation_rate"),
-            "max_tag_loss_rate": assessment.get("max_tag_loss_rate"),
+            "execution_integrity_passed": bool(exec_integrity),
+            "worst_tag_preservation_rate": worst_pres,
+            "max_tag_loss_rate": max_loss,
             "tested_attacks": tested_attacks,
             "budget_consumed": assessment.get("budget_consumed"),
         },
         atlas_mappings=atlas,
         evaluation_config={
-            "ram_mode": run_payload.get("ram_mode"),
+            "ram_mode": ram_mode,
+            "legacy_schema": legacy_schema,
             "epsilon": (run_payload.get("config") or {}).get("epsilon"),
             "pgd_steps": (run_payload.get("config") or {}).get("pgd_steps"),
         },
-        limitations=list(assessment.get("limitations", []) or ["Red-team mission covers only tested attacks and sample image(s)."]),
+        limitations=list(assessment.get("scientific_limitations") or assessment.get("limitations") or ["Red-team mission covers only tested attacks and sample image(s)."]),
         source_ref=source_ref,
         generated_at=str(assessment.get("timestamp") or run_payload.get("timestamp") or utc_now_iso()),
     )

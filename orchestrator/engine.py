@@ -1642,13 +1642,47 @@ class RedTeamOrchestrator:
             timestamp=timestamp,
         )
 
+    def _resolve_model_provenance(self) -> Dict[str, Any]:
+        """Extract model metadata and compute checkpoint SHA-256 once when available."""
+        meta = dict(getattr(self.model, "model_metadata", {}) or {})
+        ckpt = meta.get("checkpoint")
+        if ckpt and not meta.get("checkpoint_sha256"):
+            try:
+                from pathlib import Path
+                import hashlib
+
+                ckpt_path = Path(str(ckpt))
+                if ckpt_path.is_file():
+                    h = hashlib.sha256()
+                    with ckpt_path.open("rb") as fh:
+                        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                            h.update(chunk)
+                    digest = h.hexdigest()
+                    meta["checkpoint_sha256"] = digest
+                    if isinstance(getattr(self.model, "model_metadata", None), dict):
+                        self.model.model_metadata["checkpoint_sha256"] = digest
+            except Exception:
+                pass
+        return meta
+
     def _persist_run(self) -> None:
         """Serialize complete run evidence, decisions, and assessment to disk."""
+        model_meta = self._resolve_model_provenance()
+        execution_integrity_passed = bool(
+            self.preflight_result
+            and self.preflight_result.passed
+            and not self.anomalies_detected
+            and self.final_assessment
+            and self.final_assessment.overall_status != "INTEGRITY_FAILED"
+        )
         run_data = {
             "run_id": self.run_id,
             "model_name": self.model_name,
             "dataset_name": self.dataset_name,
             "ram_mode": self.ram_mode,
+            "checkpoint_sha256": model_meta.get("checkpoint_sha256"),
+            "model_metadata": model_meta,
+            "execution_integrity_passed": execution_integrity_passed,
             "config": {
                 "epsilon": self.epsilon,
                 "pgd_steps": self.pgd_steps,

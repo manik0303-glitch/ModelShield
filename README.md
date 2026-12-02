@@ -141,7 +141,7 @@ checkpoint download. From the project root, run:
 ```powershell
 .\ram-plus\install.ps1
 .\ram-plus\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\ram-plus\.venv\Scripts\python.exe -m streamlit run red_team_app.py
+.\ram-plus\.venv\Scripts\python.exe -m streamlit run app.py
 ```
 
 See [the RAM++ setup guide](ram-plus/README.md) for details.
@@ -150,12 +150,11 @@ See [the RAM++ setup guide](ram-plus/README.md) for details.
 
 ## 🖥️ Running the Application
 
-Launch the Streamlit dashboard:
+Launch the unified Streamlit dashboard (includes **Adaptive Red-Team Orchestrator**, **Security Passport & Gateway**, and all evaluation workspaces):
 ```powershell
 streamlit run app.py
 ```
-Open your browser to `http://localhost:8501`. For the separate Adaptive
-Red-Team Mission Lab, run `streamlit run red_team_app.py` instead.
+Open your browser to `http://localhost:8501`.
 
 The dashboard uses a dark mission-control layout. Select a workspace in the
 sidebar to see its inputs and results; tables scroll to show all result rows.
