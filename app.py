@@ -8,7 +8,6 @@ import matplotlib.pyplot as plt
 from PIL import Image
 import os
 import json
-import time
 from pathlib import Path
 import plotly.graph_objects as go
 import plotly.express as px
@@ -24,8 +23,6 @@ from ui.theme import (
     render_line_chart,
     render_plotly,
 )
-from ui.attack_replay import REPLAY_COLORMAP, perturbation_heatmap, replay_charts
-from matplotlib.colors import to_hex
 from config import get_ram_plus_paths
 from model.load_model import (
     ModelConfigurationError,
@@ -49,6 +46,8 @@ from evaluation.gradient_masking import analyze_gradient_masking
 from evaluation.masking_simulation import run_masking_simulation, _HardQuantizedPipeline
 from evaluation.prediction_utils import predict_multilabel, is_correct_multilabel, is_fooled_multilabel
 from evaluation.defense_evaluation import evaluate_defense
+from monitoring.dashboard import render_runtime_monitoring
+from monitoring.instrument import monitored_predict
 from datetime import datetime, timezone
 from evaluation.regression_gate import (
     GateVerdict,
@@ -141,63 +140,6 @@ def tensor_to_display(tensor):
     # Unnormalize [0, 1] approximately for viewing
     img = tensor.detach().cpu()[0].permute(1, 2, 0).clamp(0, 1).numpy()
     return img
-
-
-def render_simulation_proof_cards(placeholder, cards):
-    styles = {
-        "PENDING": ("gray", "PENDING"),
-        "RUNNING": ("blue", "RUNNING"),
-        "PASS": ("green", "PASS"),
-        "FAIL": ("red", "FAIL"),
-        "INCONCLUSIVE": ("orange", "INCONCLUSIVE"),
-    }
-    with placeholder.container():
-        for start in range(0, len(cards), 3):
-            columns = st.columns(3)
-            for column, card in zip(columns, cards[start:start + 3]):
-                color, label = styles.get(card["status"], ("gray", "UNKNOWN"))
-                with column:
-                    with st.container(border=True):
-                        st.markdown(f"**{card['title']}**")
-                        st.markdown(f":{color}[**{label}**]")
-                        st.caption(card["details"])
-
-
-def render_attack_replay(placeholder, replay, step, sample_index, clean_images, clean_tags, tags, epsilon):
-    with placeholder.container():
-        st.markdown(f"**Recorded step {step}**")
-        columns = st.columns(2)
-        original = clean_images[sample_index]
-        for column, attack, title in zip(columns, ("pgd", "bpda"), ("Standard PGD", "BPDA PGD")):
-            frame = replay[attack][step]
-            image = frame["images"][sample_index]
-            predictions = frame["predictions"][sample_index].tolist()
-            added = [tags[i] for i, value in enumerate(predictions) if value and not clean_tags[i]]
-            removed = [tags[i] for i, value in enumerate(predictions) if not value and clean_tags[i]]
-            heatmap, max_deviation = perturbation_heatmap(image, original, epsilon)
-            norms = frame["gradient_norms"]
-            with column:
-                with st.container(border=True):
-                    st.markdown(f"**{title}**")
-                    image_col, noise_col = st.columns(2)
-                    with image_col:
-                        st.image(image.permute(1, 2, 0).numpy(), caption="Recorded attack image")
-                    with noise_col:
-                        if not np.isfinite(max_deviation):
-                            st.error("Perturbation contains non-finite values.")
-                        elif heatmap is None:
-                            st.info("No perturbation measured. All pixel changes are zero.")
-                        else:
-                            st.image(heatmap, caption="Perturbation relative to budget")
-                    st.caption(f"L-infinity deviation: {max_deviation:.6g} / budget {epsilon:.6g}")
-                    if not np.isfinite(max_deviation) or max_deviation > epsilon + 1e-6:
-                        st.error("This recorded step failed the perturbation budget check.")
-                    if norms is None:
-                        st.caption("Gradient for the next update: not measured (final step).")
-                    else:
-                        st.caption(f"Gradient L2 for next update: {norms[sample_index]:.3e}")
-                    st.write(f"Tags added: {', '.join(added) if added else 'None'}")
-                    st.write(f"Tags removed: {', '.join(removed) if removed else 'None'}")
 
 
 
@@ -1787,6 +1729,7 @@ WORKSPACES = [
     "Test CIFAR-10 Dataset",
     "Model Security Regression Gate",
     "Defense Verification Lab",
+    "Runtime Monitoring",
 ]
 sidebar_header(len(WORKSPACES))
 page = st.sidebar.radio("Missions", WORKSPACES, label_visibility="collapsed")
@@ -1828,8 +1771,9 @@ if page == "Test Your Own Image":
 
             if st.button("Run RAM++ Recognition", type="primary", key="test_own_image"):
                 with st.spinner("Executing RAM++ forward pass..."):
-                    logits, pred_binary = predict_multilabel(
-                        model, image_tensor, threshold=class_threshold, device=device
+                    logits, pred_binary = monitored_predict(
+                        model, image_tensor, class_threshold, device, tag_list,
+                        predict_fn=predict_multilabel,
                     )
                     probs = logits.sigmoid()[0].cpu().numpy()
                     pred_tags_idx = (pred_binary[0] == 1).nonzero(as_tuple=True)[0].cpu().numpy()
@@ -2405,10 +2349,6 @@ elif page == "Gradient Masking Lab":
         sim_levels = st.selectbox("Quantization levels", [4, 8, 16, 32], index=1)
         sim_eps_pixels = st.slider("Attack epsilon / 255", min_value=1, max_value=16, value=8)
         sim_steps = st.slider("PGD steps", min_value=2, max_value=10, value=3)
-        sim_record_replay = st.checkbox(
-            "Record attack replay", value=True, key="sim_record_replay",
-            help="Stores recorded attack images in memory; no additional model inference is needed.",
-        )
 
     if "Fast Diagnostic" in model_mode:
         st.warning(
@@ -2433,35 +2373,20 @@ elif page == "Gradient Masking Lab":
     checkpoint = get_ram_plus_paths()["checkpoint_path"]
     checkpoint_stat = checkpoint.stat() if checkpoint.is_file() and "Fast Diagnostic" not in model_mode else None
     sim_signature = (
-        model_mode, sim_levels, sim_eps_pixels, sim_steps, sim_record_replay, input_source, image_identity,
+        model_mode, sim_levels, sim_eps_pixels, sim_steps, input_source, image_identity,
         str(checkpoint) if checkpoint_stat else None,
         (checkpoint_stat.st_size, checkpoint_stat.st_mtime_ns) if checkpoint_stat else None,
     )
     if st.session_state.get("sim_run_signature") != sim_signature:
         for key in ("ram_sim_out", "sim_model_mode_used", "sim_tag_list", "sim_raw_images",
-                    "sim_pgd_images", "sim_bpda_images", "sim_attack_replay", "sim_replay_sample",
-                    "sim_replay_step", "sim_run_signature", "sim_input_source"):
+                    "sim_pgd_images", "sim_bpda_images", "sim_run_signature", "sim_input_source"):
             st.session_state.pop(key, None)
 
     simulation_button = (
         "Run Offline Mock Simulation" if "Fast Diagnostic" in model_mode
         else "Run RAM++ Simulation"
     )
-    simulation_clicked = st.button(simulation_button, type="primary")
-    st.subheader("Live experiment checks")
-    st.caption(
-        "Measured during this run. Bounds and output checks apply to the returned attack images; "
-        "a successful check is not a security certification."
-    )
-    proof_slot = st.empty()
-    if not simulation_clicked:
-        saved_cards = st.session_state.get("ram_sim_out", {}).get("proof_cards")
-        if saved_cards:
-            render_simulation_proof_cards(proof_slot, saved_cards)
-        else:
-            proof_slot.info("Run the simulation to see its checks as they complete.")
-
-    if simulation_clicked:
+    if st.button(simulation_button, type="primary"):
         st.session_state.pop("ram_sim_out", None)
         st.session_state.pop("sim_run_signature", None)
         if not image_identity:
@@ -2503,37 +2428,20 @@ elif page == "Gradient Masking Lab":
                 thresh = class_threshold.to(device) if isinstance(class_threshold, torch.Tensor) else class_threshold
                 test_labels = (sim_pipeline(batch_imgs).sigmoid() > thresh).float()
 
-            latest_cards = []
-
-            def show_progress(cards):
-                latest_cards[:] = cards
-                render_simulation_proof_cards(proof_slot, cards)
-
-            try:
-                sim_out, tb = run_masking_simulation(
-                    model=model,
-                    images=batch_imgs,
-                    labels=test_labels,
-                    quantization_levels=sim_levels,
-                    epsilon=sim_eps_pixels / 255.0,
-                    alpha=min(1 / 255, sim_eps_pixels / 255.0),
-                    pgd_steps=sim_steps,
-                    sample_cap=sim_sample_count,
-                    min_eligible=1,
-                    multi_label=True,
-                    threshold=class_threshold,
-                    return_tensors=True,
-                    progress_callback=show_progress,
-                    record_replay=sim_record_replay,
-                )
-            except Exception as exc:
-                for card in latest_cards:
-                    if card["status"] in ("PENDING", "RUNNING"):
-                        card.update(status="INCONCLUSIVE", details="Not completed because the simulation stopped.")
-                if latest_cards:
-                    render_simulation_proof_cards(proof_slot, latest_cards)
-                st.error(f"Simulation stopped before completion: {exc}")
-                st.stop()
+            sim_out, tb = run_masking_simulation(
+                model=model,
+                images=batch_imgs,
+                labels=test_labels,
+                quantization_levels=sim_levels,
+                epsilon=sim_eps_pixels / 255.0,
+                alpha=min(1 / 255, sim_eps_pixels / 255.0),
+                pgd_steps=sim_steps,
+                sample_cap=sim_sample_count,
+                min_eligible=1,
+                multi_label=True,
+                threshold=class_threshold,
+                return_tensors=True,
+            )
             
             # Retrieve attack tensors computed directly during simulation (avoids duplicate PGD/BPDA loops!)
             pgd_adv_imgs = tb["pgd_images"]
@@ -2546,7 +2454,6 @@ elif page == "Gradient Masking Lab":
             st.session_state["sim_raw_images"] = batch_imgs.detach().cpu()
             st.session_state["sim_pgd_images"] = pgd_adv_imgs
             st.session_state["sim_bpda_images"] = bpda_adv_imgs
-            st.session_state["sim_attack_replay"] = tb["replay"]
             st.session_state["sim_run_signature"] = sim_signature
             st.session_state["sim_input_source"] = input_source
 
@@ -2599,79 +2506,6 @@ elif page == "Gradient Masking Lab":
         ):
             value = atks.get(key, {}).get("asr")
             col.metric(name, f"{value}%" if value is not None else "Not available")
-
-        st.subheader("Attack replay")
-        replay = st.session_state.get("sim_attack_replay")
-        replay_audits = meas.get("sample_audits", [])
-        if not replay:
-            st.info("Replay is unavailable. Enable recording and run the simulation to capture attack steps.")
-        elif len(replay["pgd"]) != len(replay["bpda"]) or not replay["bpda_best_steps"]:
-            st.warning("The recorded attack steps are incomplete; replay is unavailable.")
-        else:
-            st.caption(
-                "Recorded during the original attacks, without rerunning the model. "
-                "Tag changes use the quantized clean predictions as reference, not ground truth. "
-                "Playback ends at the final step; use the slider to inspect any step."
-            )
-            sample = st.selectbox(
-                "Replay image", range(1, len(replay_audits) + 1), key="sim_replay_sample",
-                format_func=lambda value: f"Image {value}",
-            ) - 1
-            max_step = len(replay["pgd"]) - 1
-            st.caption(
-                f"BPDA returned the highest-loss candidate at step {replay['bpda_best_steps'][sample]} "
-                "for this image; the final replay step may differ from that selected result. "
-                "Gradient norms are from the batch-mean loss at the displayed step."
-            )
-            slider_slot = st.empty()
-            play_replay = st.button("Play attack replay", key="sim_replay_play")
-            replay_placeholder = st.empty()
-            legend_colors = ", ".join(to_hex(REPLAY_COLORMAP(i / 10)) for i in range(11))
-            st.markdown(
-                f'<div role="img" aria-label="Heatmap color scale from zero to the perturbation budget" '
-                f'style="height:12px; border-radius:4px; background:linear-gradient(to right,{legend_colors});"></div>',
-                unsafe_allow_html=True,
-            )
-            st.caption(
-                f"Heatmap scale: 0 to epsilon ({sim_eps_pixels}/255 = {sim_eps_pixels / 255.0:.6g}). "
-                "Color shows the largest absolute RGB-channel change at each pixel; values above epsilon are clipped."
-            )
-            st.markdown("**Recorded attack progress**")
-            st.caption(
-                "The dotted line marks the selected step; the red dashed line is the perturbation budget. "
-                "The final step has no gradient measurement."
-            )
-            gradient_chart, deviation_chart = replay_charts(
-                replay, st.session_state["sim_raw_images"][sample], sample,
-                sim_eps_pixels / 255.0, st.session_state.get("sim_replay_step", 0),
-            )
-            chart_slot = st.empty()
-
-            def show_replay_step(replay_step):
-                render_attack_replay(
-                    replay_placeholder, replay, replay_step, sample,
-                    st.session_state["sim_raw_images"], replay_audits[sample]["clean_preds_bin"],
-                    st.session_state["sim_tag_list"], sim_eps_pixels / 255.0,
-                )
-                for chart in (gradient_chart, deviation_chart):
-                    chart.layout.shapes[-1].update(x0=replay_step, x1=replay_step)
-                with chart_slot.container():
-                    gradient_col, deviation_col = st.columns(2)
-                    with gradient_col:
-                        render_plotly(gradient_chart)
-                    with deviation_col:
-                        render_plotly(deviation_chart)
-
-            if play_replay:
-                slider_slot.caption("Playing recorded steps...")
-                for replay_step in range(max_step + 1):
-                    show_replay_step(replay_step)
-                    if replay_step < max_step:
-                        time.sleep(0.7)
-                st.session_state["sim_replay_step"] = max_step
-            step = slider_slot.slider("Attack step", 0, max_step, 0, key="sim_replay_step")
-            if not play_replay:
-                show_replay_step(step)
 
         # ----------------- SIMULATION VISUAL CHARTS -----------------
         st.subheader("Visual Simulation Analytics & Loss Landscape")
@@ -2777,6 +2611,22 @@ elif page == "Gradient Masking Lab":
                     render_plotly(fig_grad)
                 else:
                     st.info("Loss ray and gradient norm comparison are unavailable.")
+
+        # ----------------- LAYER 4: AUTOMATED TRUST & INTEGRITY ATTESTATION -----------------
+        st.subheader("🛡️ Automated Mathematical Integrity & Sanity Attestation")
+        attestation = meas.get("trust_attestation", {})
+        attest_status = attestation.get("status", "NOT_AVAILABLE")
+        if attest_status == "ATTESTED":
+            st.success("✅ **MATHEMATICAL INTEGRITY ATTESTED:** All adversary perturbation bounds, valid pixel domain constraints [0, 1], and tensor sanity invariants strictly verified.")
+        else:
+            st.warning(f"⚠️ Attestation status: {attest_status}")
+
+        attest_cols = st.columns(3)
+        checks = attestation.get("checks", [])
+        for i, chk in enumerate(checks):
+            with attest_cols[i % 3]:
+                st.markdown(f"**{'✅' if chk['passed'] else '❌'} {chk['name']}**")
+                st.caption(chk['description'])
 
         # ----------------- LAYER 1: PER-SAMPLE VISUAL TAG AUDIT -----------------
         st.subheader("🔍 Sample-by-Sample Tag & Adversarial Inspection")
@@ -3387,6 +3237,9 @@ elif page == "Test CIFAR-10 Dataset":
 
 elif page == "Model Security Regression Gate":
     render_regression_gate_workspace()
+
+elif page == "Runtime Monitoring":
+    render_runtime_monitoring()
 
 elif page == "Defense Verification Lab":
     workspace_header(
