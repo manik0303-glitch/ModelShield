@@ -137,6 +137,17 @@ FEATURES: Dict[str, Dict[str, object]] = {
             ("Output", "Recovery analysis"),
         ],
     },
+    "🛡️ Semantic Security Firewall": {
+        "code": "FW", "icon": "🛡️", "accent": P["amber"], "kicker": "Blue team policy gate",
+        "path": ["image", "ram++", "policy", "enforcement", "audit"],
+        "chips": ["ALLOW / HOLD / BLOCK", "human review"],
+        "context": [
+            ("Target", "RAM++ · Swin-L"),
+            ("Policy", "Tag-level rules"),
+            ("Actions", "ALLOW / HOLD / BLOCK"),
+            ("Audit", "SHA-256 event log"),
+        ],
+    },
     "Red Team": {
         "code": "RED", "icon": "⚑", "accent": P["red"], "kicker": "Investigation",
         "path": ["image", "attack", "ram++", "verdict"],

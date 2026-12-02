@@ -41,10 +41,11 @@ if not (_UPSTREAM / "ram").is_dir() and (_RAM_ROOT / "ram").is_dir():
 _PRETRAINED = _RAM_ROOT / "pretrained"
 _CHECKPOINT = _RAM_PATHS["checkpoint_path"]
 
-if str(_UPSTREAM) not in sys.path:
+if _UPSTREAM.is_dir() and str(_UPSTREAM) not in sys.path:
     sys.path.insert(0, str(_UPSTREAM))
 
-os.environ.setdefault("HF_HOME", str(_RAM_ROOT / ".cache"))
+if (_RAM_ROOT / ".cache" / "hub" / "models--bert-base-uncased").exists():
+    os.environ.setdefault("HF_HOME", str(_RAM_ROOT / ".cache"))
 
 # ---------------------------------------------------------------------------
 # Public constants
@@ -70,22 +71,21 @@ MODEL_METADATA: Dict[str, Any] = {
 # ---------------------------------------------------------------------------
 # Availability check — graceful fallback when checkpoint not installed
 # ---------------------------------------------------------------------------
+def _resolve_text_encoder_type() -> str:
+    """Return local pretrained dir if vocab.txt exists, else 'bert-base-uncased'."""
+    pretrained_dir = get_ram_plus_paths()["ram_root"] / "pretrained"
+    if (pretrained_dir / "vocab.txt").is_file():
+        return str(pretrained_dir)
+    return "bert-base-uncased"
+
+
 def is_ram_available() -> Tuple[bool, str]:
     """Return (True, '') if RAM++ is ready, else (False, reason)."""
-    if not _UPSTREAM.exists():
+    ckpt = get_ram_plus_paths()["checkpoint_path"]
+    if not ckpt.is_file():
         return False, (
-            "RAM++ upstream code not found. "
-            "Run `ram-plus\\install.ps1` to install."
-        )
-    if not _CHECKPOINT.exists():
-        return False, (
-            f"Checkpoint not found at {_CHECKPOINT}. "
-            "Run `ram-plus\\install.ps1` to download the ~3 GB model."
-        )
-    if not (_PRETRAINED / "vocab.txt").exists():
-        return False, (
-            "BERT vocab.txt not found. "
-            "Run `ram-plus\\install.ps1` to download it."
+            f"Checkpoint not found at {ckpt}. "
+            "Set MODELSHIELD_RAM_PLUS_CHECKPOINT or run `ram-plus\\install.ps1` to download the ~3 GB model."
         )
     try:
         from ram import get_transform  # noqa: F401
@@ -93,7 +93,7 @@ def is_ram_available() -> Tuple[bool, str]:
     except ImportError as exc:
         return False, (
             f"RAM++ Python package not importable: {exc}. "
-            "Activate the ram-plus venv or install dependencies."
+            "Activate the .venv-ram311 environment or install dependencies."
         )
     return True, ""
 
@@ -106,17 +106,18 @@ def _load_ram_model():
     from ram.models import ram_plus  # type: ignore
 
     settings = get_ram_plus_config()
+    ckpt_path = settings["checkpoint_path"]
     torch.set_num_threads(min(torch.get_num_threads(), 4))
     model = ram_plus(
-        pretrained=str(_CHECKPOINT),
-        text_encoder_type=str(_PRETRAINED),
+        pretrained=str(ckpt_path),
+        text_encoder_type=_resolve_text_encoder_type(),
         image_size=settings["image_size"],
         vit="swin_l",
         threshold=settings["tag_threshold"],
     )
     model.model_metadata = {
         **MODEL_METADATA,
-        "checkpoint": str(_CHECKPOINT),
+        "checkpoint": str(ckpt_path),
         "checkpoint_source": "Configured local checkpoint; provenance not independently verified at runtime",
         "is_pretrained": None,
     }

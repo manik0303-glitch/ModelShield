@@ -30,18 +30,19 @@ RAM_PLUS_CONFIG = {
 def get_ram_plus_paths() -> Dict[str, Path]:
     """Resolve the shared RAM++ source and checkpoint paths without validating availability."""
     project_root = Path(__file__).resolve().parent
+    env_root = os.environ.get("MODELSHIELD_RAM_PLUS_ROOT")
     ram_root = Path(
-        os.environ.get(
-            "MODELSHIELD_RAM_PLUS_ROOT",
-            project_root / "ram-plus",
-        )
+        env_root if env_root else (project_root / "ram-plus")
     ).expanduser()
-    checkpoint_path = Path(
-        os.environ.get(
-            "MODELSHIELD_RAM_PLUS_CHECKPOINT",
-            ram_root / "pretrained" / "ram_plus_swin_large_14m.pth",
-        )
-    ).expanduser()
+    env_ckpt = os.environ.get("MODELSHIELD_RAM_PLUS_CHECKPOINT")
+    if env_ckpt:
+        checkpoint_path = Path(env_ckpt).expanduser()
+    else:
+        checkpoint_path = ram_root / "pretrained" / "ram_plus_swin_large_14m.pth"
+        if not env_root and not checkpoint_path.is_file():
+            sibling_ckpt = project_root.parent / "ModelShield" / "pretrained" / "ram_plus_swin_large_14m.pth"
+            if sibling_ckpt.is_file():
+                checkpoint_path = sibling_ckpt
 
     return {
         "ram_root": ram_root,

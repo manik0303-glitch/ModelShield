@@ -97,6 +97,7 @@ from evaluation.ram_gate_visuals import (
     render_comparative_analytics,
     render_tag_impact_and_forensics,
 )
+from blue_team.semantic_firewall.ui import render_semantic_firewall_workspace
 
 
 
@@ -1727,6 +1728,7 @@ WORKSPACES = [
     "Test CIFAR-10 Dataset",
     "Model Security Regression Gate",
     "Defense Verification Lab",
+    "🛡️ Semantic Security Firewall",
 ]
 sidebar_header(len(WORKSPACES))
 page = st.sidebar.radio("Missions", WORKSPACES, label_visibility="collapsed")
@@ -3233,6 +3235,9 @@ elif page == "Test CIFAR-10 Dataset":
 
 elif page == "Model Security Regression Gate":
     render_regression_gate_workspace()
+
+elif page == "🛡️ Semantic Security Firewall":
+    render_semantic_firewall_workspace()
 
 elif page == "Defense Verification Lab":
     workspace_header(
