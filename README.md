@@ -156,6 +156,18 @@ streamlit run app.py
 ```
 Open your browser to `http://localhost:8501`.
 
+Protected inference in Security Passport & Gateway requires an uploaded PNG,
+JPEG, or WebP image. The gateway authorizes the model; it does not guarantee
+that its predicted tags are accurate.
+
+Test Your Own Image accepts a single image, multiple images, or an image ZIP.
+Batch inputs are processed individually and recorded as live monitoring
+requests; failed images are reported separately. ZIP archives are inspected
+without extracting them, with a limit of 100 images and 20 MB per image.
+Runtime Monitoring also accepts a single image or image ZIP directly in Live requests mode.
+Each inference contributes one real request to the live baseline and metrics;
+demo traffic remains separate. These metrics do not establish prediction accuracy.
+
 The dashboard uses a dark mission-control layout. Select a workspace in the
 sidebar to see its inputs and results; tables scroll to show all result rows.
 After updating UI modules or the Streamlit theme configuration, restart the

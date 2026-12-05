@@ -280,7 +280,7 @@ def _render_live_clearance_center() -> None:
             with st.container(border=True):
                 g1, g2 = st.columns([2, 1])
                 with g1:
-                    up_img = st.file_uploader("Test Image (optional)", type=["png", "jpg", "jpeg"], key="cc_gw_img", label_visibility="collapsed")
+                    up_img = st.file_uploader("Test Image", type=["png", "jpg", "jpeg", "webp"], key="cc_gw_img", label_visibility="collapsed")
                 with g2:
                     prod_mode = st.checkbox(
                         "Production Gate",
@@ -289,22 +289,26 @@ def _render_live_clearance_center() -> None:
                         help="Production mode blocks research/demo artifacts from serving production inference.",
                     )
                 if st.button("⚡ Run Protected Inference Through Gateway", type="primary", key="cc_run_inf", use_container_width=True):
-                    img_in: Any = Image.open(up_img).convert("RGB") if up_img is not None else Image.new("RGB", (384, 384), color=(64, 120, 180))
-                    try:
-                        with st.spinner("Enforcing gateway admission & executing inference..."):
-                            res = gateway.run_protected_inference(
-                                model_id=selected_model.model_id,
-                                image=img_in,
-                                actor=role_label,
-                                target_environment="production" if prod_mode else "research_sandbox",
-                                inference_fn=_test_inference_fn if selected_model.is_demo_artifact else None,
-                            )
-                        st.success(f"ADMITTED ({res['passport_id']}) · {res['latency_ms']} ms")
-                        st.write("Tags:", ", ".join(res["output"].get("tags", [])))
-                    except AdmissionDeniedError as exc:
-                        st.error(f"GATEWAY BLOCKED [{exc.decision.verdict}]: {exc.decision.reason}")
-                    except Exception as exc:
-                        st.error(f"Inference error: {exc}")
+                    if up_img is None:
+                        st.error("Upload a PNG, JPEG, or WebP image before running protected inference.")
+                    else:
+                        try:
+                            with Image.open(up_img) as uploaded_image:
+                                img_in = uploaded_image.convert("RGB")
+                            with st.spinner("Enforcing gateway admission & executing inference..."):
+                                res = gateway.run_protected_inference(
+                                    model_id=selected_model.model_id,
+                                    image=img_in,
+                                    actor=role_label,
+                                    target_environment="production" if prod_mode else "research_sandbox",
+                                    inference_fn=_test_inference_fn if selected_model.is_demo_artifact else None,
+                                )
+                            st.success(f"ADMITTED ({res['passport_id']}) · {res['latency_ms']} ms")
+                            st.write("Tags:", ", ".join(res["output"].get("tags", [])))
+                        except AdmissionDeniedError as exc:
+                            st.error(f"GATEWAY BLOCKED [{exc.decision.verdict}]: {exc.decision.reason}")
+                        except Exception as exc:
+                            st.error(f"Inference error: {exc}")
 
     # 3. Clean 3-View Interactive Drill-Down (Visual Network / Analytics / Governance)
     st.markdown("---")

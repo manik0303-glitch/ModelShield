@@ -669,15 +669,21 @@ def analyze_gradient_masking(
     clean_correct_count = int(clean_correct.sum().item())
     total_samples = len(diag_labels)
     clean_accuracy = 100.0 * clean_correct_count / total_samples if total_samples > 0 else 0.0
+    sig_grad = compute_gradient_health(model, diag_images, diag_labels, multi_label=multi_label)
 
     # Guard: Zero clean-correct edge case
     if clean_correct_count == 0:
         return {
             "status": "INCONCLUSIVE",
-            "summary": "Inconclusive: 0 evaluated samples were correctly classified on clean inputs. Attack success rate cannot be computed.",
+            "summary": (
+                "Inconclusive: 0 evaluated samples were exactly correct on clean inputs. "
+                "Attack success rate cannot be computed; input-gradient health is reported separately."
+            ),
             "warning_reasons": ["No clean-correct samples available for diagnostic evaluation."],
-            "actionable_guidance": ["Evaluate on a larger sample size or verify that dataset labels match model classes."],
-            "signals": {},
+            "actionable_guidance": [
+                "Verify that annotations are exhaustive and match the RAM++ vocabulary, or evaluate a larger sample."
+            ],
+            "signals": {"gradient_health": sig_grad},
             "metadata": {
                 "sample_count": total_samples,
                 "clean_correct_count": 0,
@@ -715,7 +721,6 @@ def analyze_gradient_masking(
             "limitations": ["Incomplete gradient-based attack measurements are unavailable."],
         }
 
-    sig_grad = compute_gradient_health(model, diag_images, diag_labels, multi_label=multi_label)
     if sig_grad["status"] == "ERROR":
         return {
             "status": "ERROR",

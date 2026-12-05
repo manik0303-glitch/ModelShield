@@ -1,4 +1,4 @@
-"""Upgraded single-image RAM++ probe workspace ("Test Your Own Image").
+"""RAM++ probe workspace ("Test Your Own Image").
 
 The module keeps the Mission Control design language (near-black canvas,
 hairline panels, IBM Plex typography, amber/cyan status accents) but raises the
@@ -12,6 +12,7 @@ import hashlib
 import html
 import io
 import json
+import zipfile
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 
@@ -21,7 +22,9 @@ import plotly.graph_objects as go
 import streamlit as st
 from PIL import Image
 
+from blue_team.semantic_firewall.image_validation import validate_image_input
 from ui import workspace_kit as kit
+from ui.image_upload import batch_sources
 from ui.theme import (
     MONO_STACK,
     P,
@@ -685,17 +688,104 @@ def _render_results(result: Dict[str, Any]) -> None:
 # ---------------------------------------------------------------------------
 # Workspace
 # ---------------------------------------------------------------------------
+def _render_batch_probe(run_inference, archive: bool) -> None:
+    if archive:
+        uploaded = st.file_uploader("Image ZIP archive", type=["zip"], key="tyoi_batch_zip")
+        selected = uploaded is not None
+    else:
+        uploaded = st.file_uploader(
+            "Source images", type=["jpg", "jpeg", "png", "webp", "bmp"],
+            accept_multiple_files=True, key="tyoi_batch_images",
+        )
+        selected = bool(uploaded)
+    st.caption(
+        "Up to 100 images, 20 MB per image, with dimensions from 16 to 8192 pixels. "
+        "ZIP contents are inspected and never extracted to disk."
+    )
+
+    entries, unsupported = [], []
+    if selected:
+        try:
+            entries, unsupported = batch_sources(uploaded, archive)
+        except (ValueError, OSError, RuntimeError, zipfile.BadZipFile) as exc:
+            st.error(f"Cannot read image input: {exc}")
+    if unsupported:
+        st.warning(f"Skipped {len(unsupported)} non-image ZIP entries: {', '.join(unsupported[:5])}")
+    if entries:
+        st.info(f"{len(entries)} image(s) ready for sequential inference.")
+
+    digest = hashlib.sha256()
+    digest.update(b"zip" if archive else b"images")
+    for name, raw in entries:
+        digest.update(len(name.encode("utf-8")).to_bytes(8, "big"))
+        digest.update(name.encode("utf-8"))
+        digest.update(hashlib.sha256(raw).digest())
+    fingerprint = digest.hexdigest()
+    state = st.session_state.get("tyoi_batch_state")
+    if not isinstance(state, dict) or state.get("fingerprint") != fingerprint:
+        state = {"fingerprint": fingerprint, "results": [], "errors": []}
+        st.session_state["tyoi_batch_state"] = state
+
+    if st.button("Run batch recognition", key="tyoi_batch_run", type="primary", disabled=not entries):
+        state["results"] = []
+        state["errors"] = []
+        with st.spinner(f"Running RAM++ on {len(entries)} image(s)..."):
+            for name, raw in entries:
+                try:
+                    validation = validate_image_input(raw, name)
+                    if not validation.valid or validation.rgb_image is None:
+                        raise ValueError(validation.error or "Image validation returned no image.")
+                    image = validation.rgb_image
+                    result = run_inference(image)
+                    result["timestamp"] = datetime.now(timezone.utc)
+                    result["filename"] = name
+                    result["image_hash"] = hashlib.sha256(raw).hexdigest()
+                    result["image_size"] = [image.width, image.height]
+                    result["run_id"] = hashlib.sha256(
+                        f"{result['image_hash']}:{result['timestamp'].isoformat()}".encode("utf-8")
+                    ).hexdigest()[:8].upper()
+                    state["results"].append(result)
+                except Exception as exc:
+                    state["errors"].append(f"{name}: {exc}")
+        st.session_state["tyoi_batch_state"] = state
+
+    for error in state["errors"]:
+        st.error(f"Image processing failed: {error}")
+    results = state["results"]
+    if results:
+        st.success(f"Processed {len(results)} image(s); {len(state['errors'])} failed.")
+        rows = [
+            {"Image": r["filename"], "Detected tags": ", ".join(r["tags"][int(i)] for i in r["pred_idx"])}
+            for r in results
+        ]
+        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+        chosen = st.selectbox(
+            "Inspect image result", range(len(results)),
+            format_func=lambda i: f"{i + 1}. {results[i]['filename']}",
+            key="tyoi_batch_selected",
+        )
+        _render_results(results[chosen])
+
+
 def render_probe_workspace(run_inference: Callable[[Image.Image], Dict[str, Any]]) -> None:
-    """Render the upgraded single-image RAM++ probe workspace."""
+    """Render the RAM++ probe for individual or multiple images."""
     _inject_css()
     workspace_header(
         "Test Your Own Image",
         "Test Your Own Image",
-        "Upload a source image, normalize it to the RAM++ 384×384 input, and inspect "
-        "every detected tag with its calibrated confidence.",
+        "Upload one or more images, normalize them to the RAM++ 384×384 input, "
+        "and inspect detected tags with their calibrated confidence.",
     )
 
     with st.container(key=_SCOPE_KEY):
+        input_mode = st.radio(
+            "Input mode", ["Single image", "Multiple images", "ZIP archive"],
+            horizontal=True, key="tyoi_input_mode",
+        )
+        if input_mode != "Single image":
+            _render_batch_probe(run_inference, archive=input_mode == "ZIP archive")
+            return
+
         rail_placeholder = st.empty()
 
         input_col, exec_col = st.columns([1.1, 0.9], gap="medium")

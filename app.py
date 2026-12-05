@@ -225,7 +225,7 @@ def render_attack_replay(placeholder, replay, step, sample_index, clean_images, 
                     st.write(f"Tags removed: {', '.join(removed) if removed else 'None'}")
 
 
-def run_probe_inference(image):
+def run_probe_inference(image, *, source="test_own_image"):
     """Run the single-image RAM++ probe and return UI-ready score data."""
     import time as _time
 
@@ -242,7 +242,7 @@ def run_probe_inference(image):
     logits, pred_binary = monitored_predict(
         model, image_tensor, class_threshold, device, tag_list,
         predict_fn=predict_multilabel,
-        source="test_own_image",
+        source=source,
     )
     latency_ms = (_time.perf_counter() - started) * 1000.0
 
@@ -2401,6 +2401,14 @@ elif page == "Dataset Tagging Robustness":
                 ("Worst-case ASR", worst_asr_display, "across tested attacks", "amber"),
             ]
         )
+        if res.get("initially_correct_count") == 0:
+            total_images = res.get("total_images", prov.get("loaded_sample_count", "unknown"))
+            st.warning(
+                f"No images matched their annotations exactly before attack (0/{total_images}). "
+                "Attack success rates are therefore undefined, not zero. Exact-match scoring compares "
+                "every RAM++ vocabulary tag, so incomplete or non-exhaustive annotations can cause "
+                "this result even when the predicted tags look reasonable."
+            )
 
         st.divider()
         kit.section_head("04 / Diagnostic verdict", "Gradient-masking diagnostics for RAM++", "heuristic signals")
@@ -3571,7 +3579,9 @@ elif page == "🛡️ Semantic Security Firewall":
     render_semantic_firewall_workspace()
 
 elif page == "Runtime Monitoring":
-    render_runtime_monitoring()
+    render_runtime_monitoring(
+        lambda image: run_probe_inference(image, source="runtime_monitoring")
+    )
 
 elif page == "Defense Verification Lab":
     kit.inject_css()

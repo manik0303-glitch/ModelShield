@@ -63,7 +63,7 @@ FEATURES: Dict[str, Dict[str, object]] = {
     "Test Your Own Image": {
         "code": "PROBE", "icon": "◎", "accent": P["cyan"], "kicker": "Probe",
         "path": ["image", "transform", "ram++", "tags"],
-        "chips": ["384×384 input", "single image"],
+        "chips": ["384×384 input", "single or batch"],
         "context": [
             ("Target", "RAM++ · Swin-L"),
             ("Transform", "384×384 RGB"),

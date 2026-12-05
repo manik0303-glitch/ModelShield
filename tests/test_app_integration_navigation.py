@@ -1,4 +1,5 @@
 from pathlib import Path
+import zipfile
 from unittest.mock import patch
 
 import pytest
@@ -95,6 +96,175 @@ def test_probe_accepts_uploaded_image_and_displays_prediction(tmp_path, monkeypa
     result = app.session_state["tyoi_v2_state"]["result"]
     assert [result["tags"][i] for i in result["pred_idx"]] == ["cat"]
     assert result["filename"] == "photo.png"
+
+
+def test_probe_batch_images_and_zip_record_each_valid_request(tmp_path, monkeypatch, isolated_ram_model_cache):
+    from PIL import Image
+    import monitoring.monitor as monitor_module
+    from monitoring.monitor import MonitorConfig, RuntimeMonitor
+
+    image_a, image_b = tmp_path / "a.png", tmp_path / "b.webp"
+    Image.new("RGB", (32, 32), "red").save(image_a)
+    Image.new("RGB", (32, 32), "blue").save(image_b)
+    archive = tmp_path / "images.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.write(image_a, "folder/a.png")
+        zf.write(image_b, "b.webp")
+        zf.writestr("broken.png", b"not an image")
+        zf.writestr("notes.txt", "not an image")
+    unsafe_archive = tmp_path / "unsafe.zip"
+    with zipfile.ZipFile(unsafe_archive, "w") as zf:
+        zf.writestr("../escape.png", image_a.read_bytes())
+
+    upload = {"archive": archive}
+    def fake_uploader(*args, **kwargs):
+        if kwargs.get("key") == "tyoi_batch_images":
+            return [image_a, image_b]
+        if kwargs.get("key") == "tyoi_batch_zip":
+            return upload["archive"]
+        return None
+
+    monitor = RuntimeMonitor(MonitorConfig(persist=False))
+    monkeypatch.setattr(monitor_module, "_MONITOR", monitor)
+    monkeypatch.setattr("streamlit.file_uploader", fake_uploader)
+    monkeypatch.setattr(
+        "model.load_model.load_ram_plus_model",
+        lambda: (torch.nn.Identity(), torch.device("cpu"), ["cat", "dog"], 0.5,
+                 lambda image: torch.zeros(3, 4, 4)),
+    )
+    monkeypatch.setattr(
+        "evaluation.prediction_utils.predict_multilabel",
+        lambda *args, **kwargs: (torch.tensor([[2.0, -2.0]]), torch.tensor([[1, 0]])),
+    )
+    app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+    select_workspace(app, "Test Your Own Image")
+    app.radio(key="tyoi_input_mode").set_value("Multiple images").run(timeout=60)
+    app.button(key="tyoi_batch_run").click().run(timeout=60)
+    assert not app.exception
+    state = app.session_state["tyoi_batch_state"]
+    assert [r["filename"] for r in state["results"]] == ["a.png", "b.webp"]
+    assert len(monitor.events()) == 2
+    assert all(event.source == "test_own_image" for event in monitor.events())
+
+    app.radio(key="tyoi_input_mode").set_value("ZIP archive").run(timeout=60)
+    assert any("Skipped 1 non-image" in warning.value for warning in app.warning)
+    app.button(key="tyoi_batch_run").click().run(timeout=60)
+    assert not app.exception
+    state = app.session_state["tyoi_batch_state"]
+    assert [r["filename"] for r in state["results"]] == ["folder/a.png", "b.webp"]
+    assert len(state["errors"]) == 1 and "broken.png" in state["errors"][0]
+    assert len(monitor.events()) == 4
+
+    upload["archive"] = unsafe_archive
+    app.run(timeout=60)
+    assert any("unsafe path traversal" in error.value for error in app.error)
+    assert app.button(key="tyoi_batch_run").disabled
+    assert not app.session_state["tyoi_batch_state"]["results"]
+    assert len(monitor.events()) == 4
+
+
+def test_live_monitor_upload_runs_and_records_request(tmp_path, monkeypatch, isolated_ram_model_cache):
+    from PIL import Image
+    import monitoring.monitor as monitor_module
+    from monitoring.monitor import MonitorConfig, RuntimeMonitor
+
+    image = tmp_path / "photo.webp"
+    Image.new("RGB", (32, 32), "red").save(image)
+    monkeypatch.setattr(
+        "streamlit.file_uploader",
+        lambda *args, **kwargs: image if kwargs.get("key") == "mon_live_upload" else None,
+    )
+    monkeypatch.setattr(
+        "model.load_model.load_ram_plus_model",
+        lambda: (torch.nn.Identity(), torch.device("cpu"), ["cat", "dog"], 0.5,
+                 lambda image: torch.zeros(3, 4, 4)),
+    )
+    monkeypatch.setattr(
+        "evaluation.prediction_utils.predict_multilabel",
+        lambda *args, **kwargs: (torch.tensor([[2.0, -2.0]]), torch.tensor([[1, 0]])),
+    )
+    monitor = RuntimeMonitor(MonitorConfig(persist=False))
+    monkeypatch.setattr(monitor_module, "_MONITOR", monitor)
+    app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+    select_workspace(app, "Runtime Monitoring")
+    app.button(key="mon_live_run").click().run(timeout=60)
+    assert not app.exception
+    assert any("Recorded live inference for photo.webp" in item.value for item in app.success)
+    assert any("cat" in item.value for item in app.markdown)
+    assert len(monitor.events()) == 1
+    assert monitor.events()[0].source == "runtime_monitoring"
+    assert monitor.events()[0].tags == ["cat"]
+    def fail_prediction(*args, **kwargs):
+        raise RuntimeError("model failed")
+    monkeypatch.setattr("evaluation.prediction_utils.predict_multilabel", fail_prediction)
+    app.button(key="mon_live_run").click().run(timeout=60)
+    assert any("model failed" in item.value for item in app.error)
+    assert len(monitor.events()) == 2 and not monitor.events()[-1].ok
+    assert monitor.events()[-1].source == "runtime_monitoring"
+    app.radio(key="mon_traffic_view").set_value("Demo traffic").run(timeout=60)
+    assert not any(button.key == "mon_live_run" for button in app.button)
+    assert len(monitor.events()) == 2
+
+
+def test_live_monitor_zip_records_each_inference_and_reports_failures(tmp_path, monkeypatch, isolated_ram_model_cache):
+    from PIL import Image
+    import monitoring.monitor as monitor_module
+    from monitoring.monitor import MonitorConfig, RuntimeMonitor
+
+    image_a, image_b = tmp_path / "a.png", tmp_path / "b.png"
+    Image.new("RGB", (32, 32), "red").save(image_a)
+    Image.new("RGB", (32, 32), "blue").save(image_b)
+    archive = tmp_path / "images.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.write(image_a, "folder/a.png")
+        zf.write(image_b, "b.png")
+        zf.writestr("broken.png", b"not an image")
+        zf.writestr("notes.txt", "not an image")
+    unsafe = tmp_path / "unsafe.zip"
+    with zipfile.ZipFile(unsafe, "w") as zf:
+        zf.writestr("../escape.png", image_a.read_bytes())
+
+    upload = {"archive": archive}
+    monkeypatch.setattr(
+        "streamlit.file_uploader",
+        lambda *args, **kwargs: upload["archive"] if kwargs.get("key") == "mon_live_zip" else None,
+    )
+    monkeypatch.setattr(
+        "model.load_model.load_ram_plus_model",
+        lambda: (torch.nn.Identity(), torch.device("cpu"), ["cat", "dog"], 0.5,
+                 lambda image: torch.full((3, 4, 4), image.getpixel((0, 0))[0] / 255.0)),
+    )
+    def fake_predict(model, tensor, **kwargs):
+        if tensor.mean() == 0:
+            raise RuntimeError("model failed")
+        return torch.tensor([[2.0, -2.0]]), torch.tensor([[1, 0]])
+    monkeypatch.setattr("evaluation.prediction_utils.predict_multilabel", fake_predict)
+    monitor = RuntimeMonitor(MonitorConfig(persist=False))
+    monkeypatch.setattr(monitor_module, "_MONITOR", monitor)
+
+    app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+    select_workspace(app, "Runtime Monitoring")
+    app.radio(key="mon_input_mode").set_value("ZIP archive").run(timeout=60)
+    assert any("Skipped 1 non-image" in w.value for w in app.warning)
+    app.button(key="mon_zip_run").click().run(timeout=60)
+    assert not app.exception
+    state = app.session_state["mon_zip_state"]
+    assert state["results"] == [{"Image": "folder/a.png", "Detected tags": "cat"}]
+    assert any("b.png: model failed" in error for error in state["errors"])
+    assert any("broken.png" in error for error in state["errors"])
+    assert len(monitor.events()) == 2
+    assert [event.ok for event in monitor.events()] == [True, False]
+    assert all(event.source == "runtime_monitoring" for event in monitor.events())
+
+    app.run(timeout=60)
+    assert len(monitor.events()) == 2
+    assert app.session_state["mon_zip_state"]["results"] == state["results"]
+    upload["archive"] = unsafe
+    app.run(timeout=60)
+    assert any("unsafe path traversal" in error.value for error in app.error)
+    assert app.button(key="mon_zip_run").disabled
+    assert not app.session_state["mon_zip_state"]["results"]
+    assert len(monitor.events()) == 2
 
 
 @pytest.mark.parametrize(
@@ -467,7 +637,7 @@ def test_simulation_without_images_does_not_load_model_or_generate_noise(tmp_pat
         mock_load.assert_not_called()
 
 
-def test_dataset_workspace_reports_missing_dataset_and_refuses_synthetic_fallback():
+def test_dataset_workspace_reports_missing_dataset_and_refuses_synthetic_fallback(tmp_path):
     class ReferenceModel(torch.nn.Module):
         def forward(self, images):
             return torch.ones(images.shape[0], 2, device=images.device)
@@ -478,6 +648,7 @@ def test_dataset_workspace_reports_missing_dataset_and_refuses_synthetic_fallbac
     )) as mock_load, patch("attacks.ensemble.evaluate_attack_ensemble") as mock_eval:
         app = AppTest.from_file(str(APP_PATH)).run(timeout=60)
         select_workspace(app, "Dataset Tagging Robustness", timeout=60)
+        app.text_input(key="ds_annotation_path").set_value(str(tmp_path / "missing.json")).run(timeout=60)
         assert any("Annotated dataset unavailable" in w.value for w in app.warning)
 
         app.button[0].click().run(timeout=60)
@@ -600,6 +771,8 @@ def test_dataset_workspace_requires_annotation_confirmation_and_handles_zero_cle
             "worst_case_attack_success_rate": None,
             "fgsm_attack_success_rate": None,
             "pgd_attack_success_rate": None,
+            "initially_correct_count": 0,
+            "total_images": 1,
         }
 
     def fake_diag(**kwargs):
@@ -632,3 +805,7 @@ def test_dataset_workspace_requires_annotation_confirmation_and_handles_zero_cle
         text = "\n".join(item.value for item in app.markdown)
         assert text.count("Worst-case ASR") == 1
         assert "Unavailable (0 clean-correct)" in text
+        assert any(
+            "0/1" in warning.value and "non-exhaustive annotations" in warning.value
+            for warning in app.warning
+        )

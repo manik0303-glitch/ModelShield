@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 import torch
 
@@ -432,6 +433,60 @@ class TestBlueTeamSecurityPassportAndGateway(unittest.TestCase):
     # ------------------------------------------------------------------
     # 7. Streamlit Clearance Center & Challenge UI Integration Smoke Check
     # ------------------------------------------------------------------
+    def test_gateway_inference_requires_image_and_accepts_webp(self) -> None:
+        from PIL import Image
+        from streamlit.testing.v1 import AppTest
+
+        checkpoint = _create_isolated_safe_checkpoint(self.art_dir / "ui_upload.pth", seed=99)
+        self.gateway.register_model(
+            model_id="ui-upload",
+            name="Upload Test",
+            version="1.0.0",
+            checkpoint_path=checkpoint,
+            provenance={"source": "verified-ci"},
+        )
+        image_path = self.art_dir / "phone.webp"
+        Image.new("RGB", (4, 3), color=(200, 30, 20)).save(image_path, "WEBP", lossless=True)
+        invalid_path = self.art_dir / "invalid.webp"
+        invalid_path.write_bytes(b"not an image")
+        upload = {"path": None, "types": None}
+
+        def fake_uploader(*args, **kwargs):
+            upload["types"] = kwargs.get("type")
+            return upload["path"]
+
+        result = {"passport_id": "test", "latency_ms": 1, "output": {"tags": ["phone"]}}
+        app_path = Path(__file__).resolve().parents[1] / "app.py"
+        with patch.dict(os.environ, {"MODELSHIELD_BLUE_TEAM_DIR": str(self.store_dir)}), \
+             patch("streamlit.file_uploader", side_effect=fake_uploader), \
+             patch.object(AdmissionGateway, "run_protected_inference", return_value=result) as inference:
+            reset_cached_gateway()
+            try:
+                app = AppTest.from_file(str(app_path)).run(timeout=60)
+                app.sidebar.button_group(key="ms_team_mode").set_value("Blue Team").run(timeout=60)
+                app.sidebar.radio[0].set_value("Security Passport & Gateway").run(timeout=60)
+                self.assertIn("webp", upload["types"])
+
+                app.button(key="cc_run_inf").click().run(timeout=60)
+                self.assertTrue(any("Upload a PNG, JPEG, or WebP" in e.value for e in app.error))
+                inference.assert_not_called()
+
+                upload["path"] = image_path
+                app.button(key="cc_run_inf").click().run(timeout=60)
+                self.assertFalse(app.exception)
+                inference.assert_called_once()
+                supplied = inference.call_args.kwargs["image"]
+                self.assertEqual(supplied.size, (4, 3))
+                self.assertEqual(supplied.getpixel((0, 0)), (200, 30, 20))
+                self.assertTrue(any("phone" in m.value for m in app.markdown))
+
+                upload["path"] = invalid_path
+                app.button(key="cc_run_inf").click().run(timeout=60)
+                self.assertTrue(any("Inference error:" in e.value for e in app.error))
+                inference.assert_called_once()
+            finally:
+                reset_cached_gateway()
+
     def test_streamlit_blue_team_workspace_renders_cleanly(self) -> None:
         from streamlit.testing.v1 import AppTest
 

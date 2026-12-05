@@ -2,14 +2,21 @@
 from __future__ import annotations
 
 import datetime as _dt
+import hashlib
+import io
 import random
+import zipfile
+from typing import Any, Callable, Dict
 
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+from PIL import Image, UnidentifiedImageError
 
+from blue_team.semantic_firewall.image_validation import validate_image_input
 from monitoring.monitor import DRIFT_DISCLAIMER, MonitorConfig, RuntimeMonitor, get_monitor
 from ui import workspace_kit as kit
+from ui.image_upload import batch_sources
 from ui.theme import render_plotly, render_table, style_figure, workspace_header
 
 _SEV_ICON = {"info": "ℹ️", "medium": "🟡", "high": "🟠", "critical": "🔴"}
@@ -43,7 +50,55 @@ def _load_demo_traffic(monitor: RuntimeMonitor, drift: bool) -> None:
         )
 
 
-def render_runtime_monitoring() -> None:
+def _render_monitored_zip(run_inference: Callable[[Image.Image], Dict[str, Any]]) -> None:
+    uploaded = st.file_uploader("Upload an image ZIP archive", type=["zip"], key="mon_live_zip")
+    st.caption(
+        "Up to 100 images, 20 MB per image, with dimensions from 16 to 8192 pixels. "
+        "ZIP contents are inspected and never extracted to disk."
+    )
+    entries, unsupported = [], []
+    fingerprint = None
+    if uploaded is not None:
+        try:
+            raw, _ = kit.upload_bytes(uploaded)
+            fingerprint = hashlib.sha256(raw).hexdigest()
+            entries, unsupported = batch_sources(uploaded, archive=True)
+        except (ValueError, OSError, RuntimeError, zipfile.BadZipFile) as exc:
+            st.error(f"Cannot read image ZIP: {exc}")
+    if unsupported:
+        st.warning(f"Skipped {len(unsupported)} non-image ZIP entries: {', '.join(unsupported[:5])}")
+    if entries:
+        st.info(f"{len(entries)} image(s) ready for sequential monitored inference.")
+
+    state = st.session_state.get("mon_zip_state")
+    if not isinstance(state, dict) or state.get("fingerprint") != fingerprint:
+        state = {"fingerprint": fingerprint, "results": [], "errors": []}
+        st.session_state["mon_zip_state"] = state
+
+    if st.button("Run monitored ZIP inference", key="mon_zip_run", disabled=not entries):
+        state["results"] = []
+        state["errors"] = []
+        with st.spinner(f"Running and recording {len(entries)} image(s)..."):
+            for name, raw in entries:
+                try:
+                    validation = validate_image_input(raw, name)
+                    if not validation.valid or validation.rgb_image is None:
+                        raise ValueError(validation.error or "Image validation returned no image.")
+                    result = run_inference(validation.rgb_image)
+                    tags = [result["tags"][int(i)] for i in result["pred_idx"]]
+                    state["results"].append({"Image": name, "Detected tags": ", ".join(tags) or "(none detected)"})
+                except Exception as exc:
+                    state["errors"].append(f"{name}: {exc}")
+        st.session_state["mon_zip_state"] = state
+
+    for error in state["errors"]:
+        st.error(f"Image processing failed: {error}")
+    if state["results"]:
+        st.success(f"Processed {len(state['results'])} image(s); {len(state['errors'])} failed.")
+        st.dataframe(pd.DataFrame(state["results"]), use_container_width=True, hide_index=True)
+
+
+def render_runtime_monitoring(run_inference: Callable[[Image.Image], Dict[str, Any]]) -> None:
     live_monitor = get_monitor()
     traffic_view = st.radio(
         "Monitoring traffic", ["Live requests", "Demo traffic"],
@@ -82,9 +137,41 @@ def render_runtime_monitoring() -> None:
         else ("awaiting traffic", "pending", "pending", "pending"),
     )
     st.info(
-        "Only **Test Your Own Image** inferences are recorded automatically. "
+        "Inferences from **Test Your Own Image** and the live upload below are recorded automatically. "
         + DRIFT_DISCLAIMER
     )
+
+    if traffic_view == "Live requests":
+        with st.container(border=True):
+            kit.panel_head("00", "Run live requests", "RAM++ · image or ZIP")
+            input_mode = st.radio(
+                "Live request input", ["Single image", "ZIP archive"],
+                horizontal=True, key="mon_input_mode",
+            )
+            if input_mode == "ZIP archive":
+                _render_monitored_zip(run_inference)
+            else:
+                uploaded = st.file_uploader(
+                    "Upload an image for monitored inference",
+                    type=["jpg", "jpeg", "png", "webp"],
+                    key="mon_live_upload",
+                )
+                if st.button("Run monitored inference", key="mon_live_run", disabled=uploaded is None):
+                    try:
+                        image_bytes, filename = kit.upload_bytes(uploaded)
+                        with Image.open(io.BytesIO(image_bytes)) as source_image:
+                            image = source_image.convert("RGB")
+                    except (UnidentifiedImageError, OSError, ValueError) as exc:
+                        st.error(f"Could not process the uploaded image: {exc}")
+                    else:
+                        try:
+                            with st.spinner("Running and recording RAM++ inference..."):
+                                result = run_inference(image)
+                            tags = [result["tags"][int(i)] for i in result["pred_idx"]]
+                            st.success(f"Recorded live inference for {filename}.")
+                            st.write("Tags:", ", ".join(tags) if tags else "(none detected)")
+                        except Exception as exc:
+                            st.error(f"Monitored inference failed: {exc}")
 
     # ------------------------------------------------------------ controls
     with st.container(border=True):
@@ -112,7 +199,7 @@ def render_runtime_monitoring() -> None:
         kit.empty_state(
             "▸",
             "No requests recorded yet.",
-            "Run Test Your Own Image to record live requests." if traffic_view == "Live requests"
+            "Upload an image above or run Test Your Own Image to record live requests." if traffic_view == "Live requests"
             else "Load demo traffic to explore the demo view.",
         )
         return

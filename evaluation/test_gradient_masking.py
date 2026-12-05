@@ -221,6 +221,7 @@ def test_analyze_gradient_masking_zero_clean_correct():
     )
     assert res["status"] == "INCONCLUSIVE"
     assert res["metadata"]["clean_correct_count"] == 0
+    assert res["signals"]["gradient_health"]["median_l2_norm"] is not None
     _assert_json_serializable(res)
 
 
