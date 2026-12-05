@@ -50,13 +50,13 @@ RAM++ is the primary model and dataset path. CIFAR-10/RobustBench remains an exp
 
 ## 🚀 Key Features
 
-### 1. Independent Workspace Architecture (`app.py`)
-All 5 workspaces in ModelShield are completely independent, mutually exclusive top-level routes:
-- **`Test Your Own Image`**: Classify arbitrary user images and inspect confidence distributions.
-- **`Create an Adversarial Image`**: Synthesize single-instance FGSM/PGD perturbations and inspect noise.
-- **`Test CIFAR-10 Dataset`**: Multi-sample batch evaluation with worst-case attack analysis.
-- **`🛡️ Defense Verification Lab`**: Independent workspace for empirical defense experimentation (input quantization levels, clean accuracy vs. adversarial recovery trade-offs).
-- **`⚔️ Adaptive Red-Team Mission Lab`**: Independent gamified AI security investigation workspace inspired by TryHackMe.
+### 1. Dashboard Workspaces (`app.py`)
+The dashboard provides 12 independent workspaces, grouped by team:
+
+- **Red Team:** `RAM++ Image Tagging`, `Adaptive Red-Team Orchestrator`, `Test Your Own Image`, `Create an Adversarial Image`, `Dataset Tagging Robustness`, `Gradient Masking Lab`, and `Test CIFAR-10 Dataset`.
+- **Blue Team:** `Security Passport & Gateway`, `Model Security Regression Gate`, `Defense Verification Lab`, `Semantic Security Firewall`, and `Runtime Monitoring`.
+
+The sidebar shows the workspaces for the selected team. The detailed sections below describe the main evaluation and investigation workflows.
 
 ### 2. Adaptive Red-Team Mission Lab (`orchestrator/ui.py`)
 An interactive cybersecurity investigation experience:
@@ -95,7 +95,7 @@ An interactive technical assistant grounded in real run measurements:
 
 ### 5. AI Model Runtime Monitoring (`monitoring/`)
 Observes the deployed RAM++ model for unusual operational or behavioural change (workspace: **`Runtime Monitoring`**).
-- **Telemetry:** `monitoring/instrument.py::monitored_predict` wraps `predict_multilabel` and records latency, errors, predicted tags, mean confidence and input statistics. It never alters predictions and telemetry failures never break inference. Currently wired into **Test Your Own Image**.
+- **Telemetry:** `monitoring/instrument.py::monitored_predict` wraps `predict_multilabel` and records latency, errors, predicted tags, mean confidence and input statistics. It never alters predictions and telemetry failures never break inference. Used by **Test Your Own Image** and live inference in **Runtime Monitoring**.
 - **Operational signals:** latency p50/p95, error rate, request volume (spike/drop vs. baseline rate), availability gap.
 - **Drift signals:** tag-distribution Jensen-Shannon divergence, shift in tags per image, and input brightness/contrast shift, each compared against a baseline learned from the first `baseline_size` successful requests.
 - **Alerts:** configurable thresholds (`MonitorConfig`), per-signal cooldown, JSONL audit log at `results/monitoring/alerts.jsonl`.
