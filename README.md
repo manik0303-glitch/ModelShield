@@ -1,54 +1,53 @@
-# 🛡️ ModelShield: Adaptive Red-Team Mission Lab
+# ModelShield: AI Vision Model Security Testing
 
-ModelShield is an AI security testing and adversarial robustness evaluation platform. It automates adversarial red-teaming for machine learning vision models, moving beyond fixed attack scripts by introducing an **Adaptive Decision Engine**, a **Preflight Integrity Validator**, an interactive TryHackMe-inspired **Adaptive Red-Team Mission Lab**, and an **Evidence-Grounded AI Copilot**.
+ModelShield evaluates the adversarial robustness of vision models, with RAM++ multi-label image tagging as its primary path. It combines gradient-based attacks, an adaptive red-team workflow, integrity checks, a mission investigation interface, evidence-grounded explanations, and runtime monitoring.
 
-RAM++ is the primary model and dataset path. CIFAR-10/RobustBench remains an explicitly isolated legacy workflow and is not used as a fallback for RAM++.
+CIFAR-10/RobustBench is an isolated legacy workflow and is never used as a fallback for RAM++.
 
 ---
 
-## 🏛️ System Architecture
+## Contents
+
+- [System Architecture](#system-architecture)
+- [Key Features](#key-features)
+- [Scientific Limitations and Threat Model](#scientific-limitations-and-threat-model)
+- [Installation and Setup](#installation-and-setup)
+- [Running the Application](#running-the-application)
+- [Running the Tests](#running-the-tests)
+- [Repository Structure](#repository-structure)
+- [ATLAS-Mapped RAM++ CI Gate](#atlas-mapped-ram-ci-gate)
+
+## System Architecture
 
 ```text
-                               +-------------------------------------+
-                               |   ModelShield Streamlit Dashboard   |
-                               |  - Test Your Own Image              |
-                               |  - Create Adversarial Image         |
-                               |  - Test CIFAR-10 Dataset            |
-                               |  - 🛡️ Defense Verification Lab     |
-                               |  - ⚔️ Adaptive Red-Team Mission Lab |
-                               +------------------+------------------+
-                                                  |
-                                                  v
-                               +-------------------------------------+
-                               |      Red-Team Orchestrator          |
-                               |        (orchestrator/engine.py)     |
-                               +------------------+------------------+
-                                                  |
-           +-----------------------+--------------+-----------------------+
-           |                       |                                      |
-           v                       v                                      v
-+---------------------+ +----------------------+        +----------------------+
-| Preflight Validator | |   Adaptive Decision  |        | Investigation Copilot|
-| - Dimensions & dims | |         Policy       |        | - Mission briefing   |
-| - Pixel ranges [0,1]| | - Escalation rules   |        | - Decision explainer |
-| - Finite check      | | - Budget enforcement |        | - Grounded Q&A       |
-+---------------------+ +----------------------+        +----------------------+
-           |                       |                                      |
-           +-----------------------+--------------------------------------+
-                                   |
-                                   v
-+----------------------------------------------------------------------------------+
-|                              Core Evaluation Engine                              |
-|  - Fast Gradient Sign Method (FGSM, attacks/fgsm.py)                             |
-|  - Projected Gradient Descent (PGD, attacks/pgd.py)                              |
-|  - Defense Evaluation (Input Quantization, defenses/defense_methods.py)          |
-|  - Trust & Integrity Checks (evaluation/trust_checks.py, trust_flag.py)          |
-+----------------------------------------------------------------------------------+
+                     +-----------------------------------+
+                     | Unified Streamlit Dashboard       |
+                     | app.py                            |
+                     +-----------------+-----------------+
+                                       |
+                  +--------------------+--------------------+
+                  |                                         |
+                  v                                         v
+       +------------------------+               +------------------------+
+       | Red Team Workspaces    |               | Blue Team Workspaces   |
+       | Attacks and evaluation |               | Governance and defense |
+       +-----------+------------+               +-----------+------------+
+                   |                                         |
+                   +---------------------+-------------------+
+                                         |
+             +---------------------------+---------------------------+
+             |                           |                           |
+             v                           v                           v
+     +---------------+          +------------------+         +----------------+
+     | Model Loading |          | Evaluation       |         | Monitoring and |
+     | RAM++ primary |          | FGSM, PGD, BPDA  |         | Reporting      |
+     | CIFAR isolated|          | Trust and gates  |         | Alerts, drift  |
+     +---------------+          +------------------+         +----------------+
 ```
 
 ---
 
-## 🚀 Key Features
+## Key Features
 
 ### 1. Dashboard Workspaces (`app.py`)
 The dashboard provides 12 independent workspaces, grouped by team:
@@ -64,13 +63,7 @@ An interactive cybersecurity investigation experience:
 - **Clickable Investigation Map:** Interactive checkpoint nodes (`01 RECON` → `02 BASELINE` → `03 FGSM PROBE` → `04 PGD ESCALATION` → `05 DEFENSE VERIFICATION` → `06 DEBRIEF`). Selecting any checkpoint opens its deep technical dossier.
 - **Technical Stage Dossier:** Exact parameters applied, measured metrics, latency, trust checks, and the exact policy condition that triggered the next step.
 - **Adaptive Policy Decision Console:** Monospace terminal displaying the audit feed of backend decisions, triggering thresholds, and remaining budget.
-- **Mission Milestones & Discoveries:** Real discoveries unlocked strictly when confirmed by empirical measurements:
-  - 🎯 *Milestone: Clean Reference Anchored*
-  - 💥 *Discovery: First-Order Gradient Leakage Observed*
-  - ⚡ *Discovery: Iterative Non-Linear Boundary Exploitation Confirmed*
-  - 🛡️ *Discovery: Perturbation Envelope Compliant*
-  - 🔒 *Discovery: Defensive Mitigation via Spatial Discretization*
-  - 🏁 *Milestone: Mission Protocol Debriefed*
+- **Mission Milestones & Discoveries:** Findings are unlocked only when supported by measurements, including a clean reference, observed gradient sensitivity, iterative attack results, perturbation-budget checks, and defense verification.
 - **Interactive Evidence & Prediction Inspector:** Inspects per-instance classifications (Ground Truth, Clean Pred, FGSM Pred, PGD Pred) and identifies which samples were flipped by the adversarial attack.
 - **Mission History & Replay:** Revisit and audit previous mission runs from `results/runs/*.json` with timeline replay.
 - **Final Technical Debrief & Defense Lab Handoff:** Executive security verdict, verified findings, scientific limitations, and a direct handoff callout to the independent Defense Verification Lab.
@@ -106,7 +99,7 @@ Observes the deployed RAM++ model for unusual operational or behavioural change 
 
 ---
 
-## 🔬 Scientific Limitations & Threat Model
+## Scientific Limitations and Threat Model
 
 1. **Threat Model:** $L_\infty$ norm-bounded adversarial perturbations with configurable budget $\epsilon$ (default $\epsilon = 8/255 \approx 0.0314$).
 2. **Robustness Scope:** Passing FGSM and PGD demonstrates resistance to first-order gradient attacks under the tested perturbation budget. It does **not** certify complete security against adaptive attackers, AutoAttack, or decision-based black-box attacks.
@@ -114,7 +107,7 @@ Observes the deployed RAM++ model for unusual operational or behavioural change 
 
 ---
 
-## 🛠️ Installation & Setup
+## Installation and Setup
 
 ### Prerequisites
 - Python 3.11
@@ -148,7 +141,7 @@ See [the RAM++ setup guide](ram-plus/README.md) for details.
 
 ---
 
-## 🖥️ Running the Application
+## Running the Application
 
 Launch the unified Streamlit dashboard (includes **Adaptive Red-Team Orchestrator**, **Security Passport & Gateway**, and all evaluation workspaces):
 ```powershell
@@ -244,62 +237,43 @@ source directory, since its Python modules are loaded at process startup.
 
 ---
 
-## 🧪 Running the Test Suites
+## Running the Tests
 
-### 1. Orchestrator & Copilot Unit Tests
-Runs the test suite for preflight integrity, adaptive decision policy, budget exhaustion, full engine execution, defense quantization, and copilot inquiries:
+Run the complete test suite from the repository root:
 ```powershell
-python -m unittest tests/test_orchestrator.py
+python -m pytest tests
 ```
 
-### 2. Teammate Trust Checks & Flag Regression Tests
+To run focused suites:
 ```powershell
-python -m evaluation.test_trust_checks
-python -m evaluation.test_trust_flag
-python checksetup.py
+python -m pytest tests/test_orchestrator.py tests/test_runtime_monitoring.py
 ```
 
 ---
 
-## 📂 Repository Structure
+## Repository Structure
 
 ```text
 ModelShield/
-├── app.py                         # Streamlit dashboard entry point (5 independent workspaces)
-├── config.py                      # Global evaluation configuration
-├── requirements.txt               # RAM++ runtime dependencies
-├── requirements-cifar.txt         # Optional isolated legacy CIFAR dependencies
-├── attacks/
-│   ├── fgsm.py                    # Fast Gradient Sign Method implementation
-│   ├── pgd.py                     # Projected Gradient Descent implementation
-│   └── ensemble.py                # Multi-attack ensemble evaluation
-├── defenses/
-│   └── defense_methods.py         # Identity & input quantization defenses
-├── evaluation/
-│   ├── defense_evaluation.py      # Defense comparison and attack success rate calculation
-│   ├── metrics.py                 # Clean accuracy evaluation
-│   ├── trust_checks.py            # Perturbation, pixel range, and output finite checks
-│   ├── trust_flag.py              # PASS / WARNING / FAIL classification
-│   ├── test_trust_checks.py       # Trust checks unit test
-│   └── test_trust_flag.py         # Trust flag unit test
-├── model/
-│   ├── dataset.py                 # RAM++ tagged-data loader; explicit CIFAR helper
-│   ├── load_model.py              # RAM++ primary loader and isolated CIFAR loader
-│   ├── test_fgsm.py               # FGSM evaluation test
-│   ├── test_pgd.py                # PGD evaluation test
-│   └── test_model.py              # Model inference test
-├── orchestrator/
-│   ├── __init__.py                # Package exports
-│   ├── types.py                   # Data classes, enums, and schemas
-│   ├── preflight.py               # Preflight tensor, pixel, and output validator
-│   ├── policy.py                  # Deterministic adaptive decision policy
-│   ├── engine.py                  # Orchestrator coordinator & audit persistence
-│   ├── copilot.py                 # Grounded AI investigation copilot
-│   ├── ui.py                      # Adaptive Red-Team Mission Lab UI
-│   └── api.py                     # Optional FastAPI REST endpoints
-└── tests/
-    ├── __init__.py                # Tests package
-    └── test_orchestrator.py       # Full unit test suite (12 tests)
+├── app.py                 # Streamlit dashboard entry point
+├── config.py              # Shared model and evaluation configuration
+├── attacks/               # FGSM, PGD, BPDA, and attack helpers
+├── blue_team/             # Security gateway, passport, and firewall
+├── defenses/              # Defense methods and evaluation
+├── evaluation/            # Robustness metrics, diagnostics, and regression gates
+├── model/                 # Model loading, adapters, wrappers, and datasets
+├── monitoring/            # Runtime telemetry, drift checks, and alerts
+├── orchestrator/          # Adaptive red-team engine, policy, API, and UI
+├── ui/                    # Shared dashboard workspaces and UI components
+├── pages/                 # Additional Streamlit pages
+├── tests/                 # Project-level test suite
+├── docs/                  # Architecture, audit, and CI-gate documentation
+├── ci/                    # CI workflows and gate configuration
+├── ram-plus/              # RAM++ source integration and setup scripts
+├── data/                  # Local datasets and annotations (mostly git-ignored)
+├── results/               # Generated reports and run artifacts (git-ignored)
+├── requirements.txt       # Primary runtime dependencies
+└── requirements-cifar.txt # Optional legacy CIFAR-10 dependencies
 ```
 
 ## ATLAS-Mapped RAM++ CI Gate
